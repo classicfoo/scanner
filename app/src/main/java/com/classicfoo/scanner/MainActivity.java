@@ -18,7 +18,8 @@ public class MainActivity extends Activity{
     LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);return l;}
     LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(0);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     GradientDrawable bg(int color,int stroke,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));if(stroke!=0)g.setStroke(dp(1),stroke);return g;}
-    Button button(String label,boolean primary,Runnable action){Button b=new Button(this);b.setAllCaps(false);b.setText(label);b.setTextSize(14);b.setTextColor(primary?Color.WHITE:INK);b.setBackground(bg(primary?INK:Color.WHITE,primary?0:LINE,8));b.setMinHeight(dp(48));b.setPadding(dp(8),dp(6),dp(8),dp(6));b.setOnClickListener(v->{if(!busy)action.run();});return b;}
+    Button button(String label,boolean primary,Runnable action){Button b=new Button(this);b.setAllCaps(false);b.setText(label);b.setTextSize(14);b.setTextColor(primary?Color.WHITE:INK);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(primary?0x33ffffff:0x18000000),bg(primary?INK:Color.WHITE,primary?0:LINE,8),null));b.setMinHeight(dp(48));b.setPadding(dp(8),dp(6),dp(8),dp(6));b.setOnClickListener(v->{if(!busy)action.run();});return b;}
+    ImageButton icon(int resource,String desc,Runnable action){ImageButton b=new ImageButton(this);b.setImageResource(resource);b.setContentDescription(desc);b.setScaleType(ImageView.ScaleType.CENTER);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x18000000),null,bg(Color.WHITE,0,24)));b.setPadding(dp(10),dp(10),dp(10),dp(10));b.setOnClickListener(v->{if(!busy)action.run();});return b;}
     void w(LinearLayout row,View b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);}
     void reset(){root=col();root.setBackgroundColor(Color.WHITE);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16),dp(10)+i.getSystemWindowInsetTop(),dp(16),dp(12)+i.getSystemWindowInsetBottom());return i;});setContentView(root);}
     void header(String title,String detail){TextView t=text(title,26,INK);t.setTypeface(null,Typeface.BOLD);root.addView(t);if(!detail.isEmpty()){TextView sub=text(detail,14,MUTED);sub.setPadding(0,dp(5),0,dp(14));root.addView(sub);}}
@@ -40,18 +41,73 @@ public class MainActivity extends Activity{
     Bitmap thumb(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=8;return BitmapFactory.decodeFile(f.getPath(),o);}
     void home(){
         screen=0;pageEditing=null;source=null;cropped=null;filtered=null;cropView=null;image=null;aiPage=false;showOriginal=false;reset();File[] pages=pages();
-        header("Scanner",pages.length==0?"AI document cleanup":pages.length+" page"+(pages.length==1?"":"s")+" · current document");
-        if(AiScan.paired(this)){TextView connection=text("AI connected  ·  Settings",13,MUTED);connection.setPadding(0,0,0,dp(12));connection.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("AI scanner").setMessage("Selected photos are sent to your VPS and OpenAI for image editing. Original copies remain on this phone. Generated scans can change details.").setNegativeButton("Close",null).setPositiveButton("Disconnect",(d,k)->{Credentials.clear(this);home();}).show());root.addView(connection);}
-        if(!AiScan.paired(this)){Button connect=button("Connect AI scanner",false,()->pair(false));root.addView(connect,new LinearLayout.LayoutParams(-1,dp(48)));}
+        LinearLayout bar=row();TextView title=text("Scanner",28,INK);title.setTypeface(null,Typeface.BOLD);title.setGravity(Gravity.CENTER_VERTICAL);bar.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
+        ImageButton more=icon(R.drawable.ic_more,"Scanner settings",()->scannerSettings());bar.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(bar);
+        if(!AiScan.paired(this)){root.addView(button("Connect AI",false,()->pair(false)),new LinearLayout.LayoutParams(-1,dp(48)));}
+        if(pages.length>0){TextView count=text(pages.length+(pages.length==1?" page":" pages"),14,MUTED);count.setPadding(0,0,0,dp(8));root.addView(count);}
         ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-        if(pages.length==0){TextView empty=text("No pages yet",18,MUTED);empty.setGravity(Gravity.CENTER);empty.setPadding(0,dp(50),0,dp(30));list.addView(empty);}
+        if(pages.length==0){LinearLayout empty=col();empty.setGravity(Gravity.CENTER);empty.setPadding(dp(16),dp(65),dp(16),dp(35));TextView label=text("No pages yet",19,INK);label.setTypeface(null,Typeface.BOLD);empty.addView(label);TextView hint=text("Scan a document or import photos.",14,MUTED);hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(6),0,0);empty.addView(hint);list.addView(empty,new LinearLayout.LayoutParams(-1,-2));}
         for(int i=0;i<pages.length;i++){File f=pages[i];int number=i+1;
             LinearLayout r=row();r.setPadding(0,dp(10),0,dp(10));ImageView img=new ImageView(this);img.setImageBitmap(thumb(f));img.setScaleType(ImageView.ScaleType.FIT_CENTER);img.setBackgroundColor(0xffeeeeee);r.addView(img,new LinearLayout.LayoutParams(dp(68),dp(90)));
-            LinearLayout detail=col();detail.setPadding(dp(12),0,0,0);TextView name=text("Page "+number,17,INK);name.setTypeface(null,Typeface.BOLD);detail.addView(name);detail.addView(text(originalFor(f).isFile()?"AI scan · tap to review":"Tap to review",13,MUTED));detail.setOnClickListener(v->review(f));r.addView(detail,new LinearLayout.LayoutParams(0,-2,1));img.setOnClickListener(v->review(f));
-            Button remove=button("Remove",false,()->new AlertDialog.Builder(this).setTitle("Remove page "+number+"?").setMessage("This removes the scanned copy from this document. Your imported original remains untouched.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,k)->{if(f.delete()){originalFor(f).delete();home();}else toast("Could not remove page");}).show());r.addView(remove,new LinearLayout.LayoutParams(dp(84),dp(45)));list.addView(r);View line=new View(this);line.setBackgroundColor(LINE);list.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
+            LinearLayout detail=col();detail.setPadding(dp(12),0,0,0);TextView name=text("Page "+number,17,INK);name.setTypeface(null,Typeface.BOLD);detail.addView(name);detail.addView(text(originalFor(f).isFile()?"AI scan":"Scanned image",13,MUTED));detail.setOnClickListener(v->review(f));r.addView(detail,new LinearLayout.LayoutParams(0,-2,1));img.setOnClickListener(v->review(f));
+            ImageButton remove=icon(R.drawable.ic_trash,"Remove page "+number,()->new AlertDialog.Builder(this).setTitle("Remove page "+number+"?").setMessage("This removes the scanned copy from this document. Your imported original remains untouched.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,k)->{if(f.delete()){originalFor(f).delete();home();}else toast("Could not remove page");}).show());r.addView(remove,new LinearLayout.LayoutParams(dp(48),dp(48)));list.addView(r);View line=new View(this);line.setBackgroundColor(LINE);list.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
         }
-        if(pages.length>0){LinearLayout exports=row();w(exports,button("Save PDF",false,()->export(true,null,false)));w(exports,button("Share PDF",false,()->export(true,null,true)));root.addView(exports);}
-        if(batch().active()){root.addView(button("Resume batch",true,()->showBatch()),new LinearLayout.LayoutParams(-1,dp(48)));}else{LinearLayout add=row();w(add,button("Import photos",false,()->choosePhoto()));w(add,button("Scan",true,()->capture()));root.addView(add);}
+        if(pages.length>0){Button export=button("Export",true,()->exportMenu());LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,dp(48));layout.setMargins(dp(3),dp(4),dp(3),dp(6));root.addView(export,layout);}
+        if(batch().active()){root.addView(button("Resume batch",true,()->showBatch()),new LinearLayout.LayoutParams(-1,dp(48)));}else{LinearLayout add=row();w(add,button("Import photos",false,()->choosePhoto()));w(add,button("Scan",pages.length==0,()->capture()));root.addView(add);}
+    }
+    void scannerSettings(){
+        String[] options=AiScan.paired(this)?new String[]{"About AI scanning","Disconnect AI"}:new String[]{"Connect AI","About AI scanning"};
+        new AlertDialog.Builder(this).setTitle("Scanner").setItems(options,(d,i)->{
+            String selected=options[i];
+            if(selected.equals("Connect AI"))pair(false);
+            else if(selected.equals("Disconnect AI"))new AlertDialog.Builder(this).setTitle("Disconnect AI?").setMessage("Your saved pages will remain on this phone.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(a,b)->{Credentials.clear(this);home();}).show();
+            else new AlertDialog.Builder(this).setTitle("AI scanning").setMessage("Selected photos are sent to your VPS and OpenAI for image editing. AI can change details. Check the result against the original before using it.").setPositiveButton("OK",null).show();
+        }).show();
+    }
+    void exportMenu(){
+        File[] selected=pages();if(selected.length==0)return;
+        String[] options={"Save PDF","Save images to Gallery","Share PDF","Share images"};
+        new AlertDialog.Builder(this).setTitle("Export "+selected.length+(selected.length==1?" page":" pages")).setItems(options,(d,i)->{
+            if(i==0)export(true,null,false);
+            else if(i==1)saveImages(selected);
+            else if(i==2)export(true,null,true);
+            else shareImages(selected);
+        }).show();
+    }
+    void saveImages(File[] selected){
+        if(selected.length==0)return;
+        work("Saving images…",()->{
+            ContentResolver resolver=getContentResolver();long now=System.currentTimeMillis();
+            String prefix="Scan-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date(now))+"-"+random().substring(0,8);
+            int count=ImageExport.save(selected,prefix,new ImageExport.Destination<Uri>(){
+                @Override public Uri create(String name,int index)throws IOException{
+                    ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,name);
+                    v.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");v.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Scanner");
+                    v.put(MediaStore.Images.Media.IS_PENDING,1);v.put(MediaStore.Images.Media.DATE_TAKEN,now-index*1000L);
+                    Uri uri=resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);if(uri==null)throw new IOException("Cannot create image");return uri;
+                }
+                @Override public OutputStream open(Uri uri)throws IOException{return resolver.openOutputStream(uri,"w");}
+                @Override public void publish(Uri uri)throws IOException{ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.IS_PENDING,0);if(resolver.update(uri,v,null,null)!=1)throw new IOException("Cannot publish image");}
+                @Override public void rollback(Uri uri){resolver.delete(uri,null,null);}
+            });
+            return ()->toast(count+(count==1?" image saved":" images saved")+" to Gallery · Scanner");
+        });
+    }
+    void shareImages(File[] selected){
+        if(selected.length==0)return;
+        work("Preparing images…",()->{
+            ArrayList<Uri> uris=new ArrayList<>();ArrayList<File> copies=new ArrayList<>();String prefix="scan-"+random();
+            try{
+                for(int i=0;i<selected.length;i++){
+                    String name=ImageExport.name(prefix,i);File f=exchange(name);copies.add(f);BatchStore.copy(selected[i],f);uris.add(ScanProvider.uri(name));
+                }
+            }catch(Exception e){for(File f:copies)f.delete();throw e;}
+            return ()->{
+                Intent intent=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg");intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
+                ClipData clip=ClipData.newRawUri("Scanned pages",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));
+                intent.setClipData(clip);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(intent,"Share images"));
+            };
+        });
     }
     void choosePhoto(){try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);}catch(Exception e){toast("No photo picker available");}}
     void capture(){try{captureName="capture-"+random()+".jpg";File f=exchange(captureName);if(!f.createNewFile())throw new IOException();Uri uri=ScanProvider.uri(captureName);Intent i=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);i.putExtra(MediaStore.EXTRA_OUTPUT,uri);i.setClipData(ClipData.newRawUri("Capture",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);startActivityForResult(i,CAPTURE);}catch(Exception e){toast("Camera unavailable; import a photo instead");}}
@@ -105,7 +161,7 @@ public class MainActivity extends Activity{
         BatchStore store=batch();store.finishIfDone();if(!store.active()){home();return;}
         screen=6;source=null;filtered=null;image=null;reset();
         int total=store.entries().length;
-        header("Batch scan",total+" photos · "+store.ready()+" ready to review · "+store.pending()+" awaiting cleanup");
+        header("Batch scan",(total-store.pending())+" of "+total+" processed");
         batchStatus=text(batchMessage.isEmpty()?"AI cleans one page at a time, in selection order.":batchMessage,14,MUTED);
         batchStatus.setPadding(0,0,0,dp(12));root.addView(batchStatus);
         ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
@@ -221,7 +277,7 @@ public class MainActivity extends Activity{
         screen=3;pageEditing=f;reset();header("Scanned page",originalFor(f).isFile()?"AI-generated copy. Original available for comparison.":"Save or share the cleaned image.");
         ImageView preview=new ImageView(this);preview.setImageBitmap(BitmapFactory.decodeFile(f.getPath()));preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         if(originalFor(f).isFile()){LinearLayout compare=row();w(compare,button("AI scan",false,()->preview.setImageBitmap(BitmapFactory.decodeFile(f.getPath()))));w(compare,button("Original",false,()->preview.setImageBitmap(BitmapFactory.decodeFile(originalFor(f).getPath()))));root.addView(compare);Button saveOriginal=button("Save original",false,()->export(false,originalFor(f),false));root.addView(saveOriginal,new LinearLayout.LayoutParams(-1,dp(48)));}
-        LinearLayout actions=row();w(actions,button("Back",false,()->home()));w(actions,button("Save image",false,()->export(false,f,false)));w(actions,button("Share image",true,()->export(false,f,true)));root.addView(actions);
+        LinearLayout actions=row();w(actions,button("Back",false,()->home()));w(actions,button("Save image",false,()->saveImages(new File[]{f})));w(actions,button("Share image",true,()->export(false,f,true)));root.addView(actions);
     }
     File generatePdf(File[] pages,File output)throws Exception{
         if(pages.length==0)throw new IOException();PdfDocument doc=new PdfDocument();
