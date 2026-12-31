@@ -57,7 +57,7 @@ public class MainActivity extends Activity{
         screen=2;reset();header("Review scan","Check that all text and signatures remain readable.");
         image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(filtered);image.setBackgroundColor(0xffeeeeee);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout modes=row();String[] labels={"Colour","Grey","Clean B&W"};for(int i=0;i<3;i++){int selected=i;w(modes,button(labels[i],mode==i,()->changeFilter(selected)));}root.addView(modes);
-        LinearLayout actions=row();w(actions,button("Back",false,()->{filtered=null;cropped=null;showCrop(cropView==null?ScanMath.detect(source):cropView.getCorners());}));w(actions,button("Add page",true,()->savePage()));root.addView(actions);
+        LinearLayout actions=row();w(actions,button("Back",false,()->{filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}));w(actions,button("Add page",true,()->savePage()));root.addView(actions);
     }
     void changeFilter(int selected){if(selected==mode)return;work("Cleaning page…",()->{Bitmap b=ScanImage.filter(cropped,selected);return ()->{filtered=b;mode=selected;showFilter();};});}
     void savePage(){Bitmap b=filtered;work("Saving page…",()->{File d=dir("pages"),tmp=File.createTempFile("page-",".tmp",d);try(FileOutputStream out=new FileOutputStream(tmp)){if(!b.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}File f=new File(d,String.format(Locale.US,"%013d",System.currentTimeMillis())+"-"+random()+".jpg");if(!tmp.renameTo(f))throw new IOException();return ()->home();});}
