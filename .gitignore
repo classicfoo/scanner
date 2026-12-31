@@ -5,3 +5,6 @@ local.properties
 *.iml
 *.apk
 *.aab
+
+server/data/
+server/__pycache__/
