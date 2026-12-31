@@ -1,0 +1,12 @@
+package com.classicfoo.scanner;
+import android.content.*;import android.net.Uri;import android.os.ParcelFileDescriptor;import android.database.*;import android.provider.OpenableColumns;import java.io.*;import java.util.*;
+public class ScanProvider extends ContentProvider{
+    static final String AUTH="com.classicfoo.scanner.files";
+    static Uri uri(String name){return Uri.parse("content://"+AUTH+"/"+name);}
+    File resolve(Uri u)throws FileNotFoundException{if(!AUTH.equals(u.getAuthority())||u.getPathSegments().size()!=1)throw new FileNotFoundException();String n=u.getLastPathSegment();if(n==null||!n.matches("(capture|scan)-[a-f0-9]{32}\\.(jpg|pdf)"))throw new FileNotFoundException();File f=new File(getContext().getFilesDir(),"exchange/"+n);if(!f.isFile())throw new FileNotFoundException();return f;}
+    @Override public boolean onCreate(){return true;}
+    @Override public String getType(Uri u){try{return resolve(u).getName().endsWith(".pdf")?"application/pdf":"image/jpeg";}catch(Exception e){return null;}}
+    @Override public ParcelFileDescriptor openFile(Uri u,String mode)throws FileNotFoundException{File f=resolve(u);if(!"r".equals(mode)&&!f.getName().startsWith("capture-"))throw new FileNotFoundException();return ParcelFileDescriptor.open(f,ParcelFileDescriptor.parseMode(mode));}
+    @Override public Cursor query(Uri u,String[] projection,String a,String[] b,String sort){try{File f=resolve(u);String[] cols=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;MatrixCursor c=new MatrixCursor(cols);Object[] r=new Object[cols.length];for(int i=0;i<cols.length;i++){if(OpenableColumns.DISPLAY_NAME.equals(cols[i]))r[i]="Document."+ (f.getName().endsWith(".pdf")?"pdf":"jpg");else if(OpenableColumns.SIZE.equals(cols[i]))r[i]=f.length();}c.addRow(r);return c;}catch(Exception e){return null;}}
+    @Override public Uri insert(Uri u,ContentValues v){throw new UnsupportedOperationException();}@Override public int update(Uri u,ContentValues v,String a,String[] b){throw new UnsupportedOperationException();}@Override public int delete(Uri u,String a,String[] b){throw new UnsupportedOperationException();}
+}
