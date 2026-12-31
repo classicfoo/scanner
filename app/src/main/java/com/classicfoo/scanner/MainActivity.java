@@ -50,13 +50,13 @@ public class MainActivity extends Activity{
     void showCrop(float[] corners){
         screen=1;reset();header("Crop document","Drag the four corners to the edges of the paper.");
         cropView=new CornerView(this);cropView.set(source,corners);root.addView(cropView,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout controls=row();w(controls,button("Rotate",false,()->work("Rotating…",()->{Bitmap b=ScanImage.rotate(source);float[] pts=ScanImage.detect(b);return ()->{source=b;showCrop(pts);};})));w(controls,button("Full image",false,()->cropView.set(source,ScanMath.full())));w(controls,button("Auto",false,()->{cropView.set(source,ScanImage.detect(source));}));root.addView(controls);
+        LinearLayout controls=row();w(controls,button("Rotate",false,()->work("Rotating…",()->{Bitmap b=ScanImage.rotate(source);float[] pts=ScanImage.detect(b);return ()->{source=b;showCrop(pts);};})));w(controls,button("Full image",false,()->cropView.set(source,ScanMath.full())));w(controls,button("Auto",false,()->work("Finding edges…",()->{float[] pts=ScanImage.detect(source);return ()->cropView.set(source,pts);})));root.addView(controls);
         LinearLayout bottom=row();w(bottom,button("Cancel",false,()->home()));w(bottom,button("Next",true,()->{float[] p=cropView.getCorners();work("Straightening page…",()->{Bitmap b=ScanImage.crop(source,p);return ()->{cropped=b;filtered=b;mode=0;showFilter();};});}));root.addView(bottom);
     }
     void showFilter(){
         screen=2;reset();header("Review scan","Check that all text and signatures remain readable.");
         image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(filtered);image.setBackgroundColor(0xffeeeeee);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout modes=row();String[] labels={"Colour","Grey","Clean B&W"};for(int i=0;i<3;i++){int selected=i;w(modes,button(labels[i],mode==i,()->changeFilter(selected)));}root.addView(modes);
+        LinearLayout modes=row();String[] labels={"Colour","Grey","Remove shadows"};for(int i=0;i<3;i++){int selected=i;Button choice=button(labels[i],mode==i,()->changeFilter(selected));choice.setTextSize(13);choice.setContentDescription(i==2?"Remove shadows, clean grayscale":labels[i]);w(modes,choice);}root.addView(modes);
         LinearLayout actions=row();w(actions,button("Back",false,()->{filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}));w(actions,button("Add page",true,()->savePage()));root.addView(actions);
     }
     void changeFilter(int selected){if(selected==mode)return;work("Cleaning page…",()->{Bitmap b=ScanImage.filter(cropped,selected);return ()->{filtered=b;mode=selected;showFilter();};});}
