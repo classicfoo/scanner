@@ -44,12 +44,13 @@ jobs:
       - name: Verify scanner geometry
         run: |
           mkdir -p /tmp/scanner-tests
-          javac -d /tmp/scanner-tests app/src/main/java/com/classicfoo/scanner/ScanMath.java app/src/main/java/com/classicfoo/scanner/EdgeDetector.java app/src/main/java/com/classicfoo/scanner/ShadowCleaner.java app/src/main/java/com/classicfoo/scanner/BatchStore.java app/src/main/java/com/classicfoo/scanner/ImageExport.java tests/*.java
+          javac -d /tmp/scanner-tests app/src/main/java/com/classicfoo/scanner/ScanMath.java app/src/main/java/com/classicfoo/scanner/EdgeDetector.java app/src/main/java/com/classicfoo/scanner/ShadowCleaner.java app/src/main/java/com/classicfoo/scanner/BatchStore.java app/src/main/java/com/classicfoo/scanner/ImageExport.java app/src/main/java/com/classicfoo/scanner/SelectionOrder.java tests/*.java
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ScanMathTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.EdgeDetectorTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ShadowCleanerTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.BatchStoreTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ImageExportTest
+          java -cp /tmp/scanner-tests com.classicfoo.scanner.SelectionOrderTest
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3

@@ -1,4 +1,4 @@
-import io,json,os,tempfile,time,unittest
+import io,json,os,tempfile,time,unittest,threading
 from pathlib import Path
 from PIL import Image
 import scanner_ai as a
@@ -24,7 +24,7 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(a.events(stream),(tid,True,True))
         self.assertEqual(a.events('garbage'),(None,False,False))
     def test_job(self):
-        old=a.render;a.render=lambda raw:b'fake-result'
+        old=a.render;a.render=lambda raw,jid:b'fake-result'
         try:
             jid=a.start('owner',b'sample');self.assertIsNotNone(jid)
             for _ in range(100):
@@ -32,8 +32,32 @@ class ScannerTests(unittest.TestCase):
                 time.sleep(.01)
             self.assertEqual(a.JOBS[jid]['status'],'ready')
             self.assertEqual(a.JOBS[jid]['result'],b'fake-result')
+            self.assertEqual(a.start('owner',b'sample'),jid)
+            self.assertEqual(len(a.RATE),1)
+            self.assertFalse(a.cancel_job('other',jid))
+            self.assertTrue(a.cancel_job('owner',jid))
+            self.assertEqual(a.JOBS[jid]['status'],'cancelled')
+            self.assertIsNone(a.JOBS[jid]['result'])
             with a.LOCK:
                 a.JOBS[jid]['expires']=0;a.cleanup_locked()
             self.assertNotIn(jid,a.JOBS)
         finally:a.render=old
+    def test_cancel_active(self):
+        old=a.render;started=threading.Event();release=threading.Event()
+        def fake(raw,jid):
+            started.set();release.wait(2);return b'late-result'
+        a.render=fake
+        try:
+            jid=a.start('owner',b'active');self.assertTrue(started.wait(1))
+            self.assertEqual(a.start('owner',b'active'),jid)
+            self.assertTrue(a.cancel_job('owner',jid))
+            self.assertEqual(a.JOBS[jid]['status'],'cancelling')
+            self.assertIsNone(a.start('owner',b'another'))
+            release.set()
+            for _ in range(100):
+                if a.JOBS[jid]['status']=='cancelled':break
+                time.sleep(.01)
+            self.assertEqual(a.JOBS[jid]['status'],'cancelled')
+            self.assertIsNone(a.JOBS[jid]['result'])
+        finally:release.set();a.render=old
 if __name__=='__main__':unittest.main()

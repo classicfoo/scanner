@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Owner-paired, explicit single-image cleanup. No persistent document archive."""
-import hashlib,hmac,io,json,os,re,secrets,sqlite3,subprocess,tempfile,threading,time,shutil
+import hashlib,hmac,io,json,os,re,secrets,sqlite3,subprocess,tempfile,threading,time,shutil,signal
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from PIL import Image,ImageOps
@@ -64,7 +64,11 @@ def events(raw):
         if d.get('type')=='item.completed' and d.get('item',{}).get('tool')=='image_generation':edited=True
         if d.get('type')=='turn.completed':completed=True
     return thread,edited,completed
-def render(raw):
+def stop_process(proc,force=False):
+    if proc is not None and proc.poll() is None:
+        try:os.killpg(proc.pid,signal.SIGKILL if force else signal.SIGTERM)
+        except ProcessLookupError:pass
+def render(raw,jid=None):
     # No arbitrary paths or prompts from clients. Ephemeral Codex session;
     # only accept a real generated file from this exact invocation's folder.
     thread=None
@@ -73,12 +77,19 @@ def render(raw):
         args=['/usr/local/bin/codex','exec','--ephemeral','--ignore-user-config','--no-read-memories','--no-subagents','--skip-git-repo-check','--sandbox','read-only','--disable','shell_tool','--disable','plugins','--disable','view_image','--web-search','disabled','--model','gpt-6.3-astra','-C',td,'-i',str(path),'--json',PROMPT]
         env={**os.environ,'CODEX_HOME':str(HOME)}
         try:
+            proc=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,start_new_session=True)
+            with LOCK:
+                job=JOBS.get(jid)
+                if job:
+                    job['proc']=proc
+                    if job.get('cancelled'):stop_process(proc)
             try:
-                proc=subprocess.run(args,input=b'',stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,timeout=240)
-                thread,edited,completed=events(proc.stdout)
-            except subprocess.TimeoutExpired as exc:
-                thread,_,_=events(exc.stdout)
+                stdout,_=proc.communicate(input=b'',timeout=240)
+            except subprocess.TimeoutExpired:
+                stop_process(proc,True);stdout,_=proc.communicate()
+                thread,_,_=events(stdout)
                 raise RuntimeError('AI timed out') from None
+            thread,edited,completed=events(stdout)
             if proc.returncode or not (thread and edited and completed):raise RuntimeError('Image editor unavailable')
             folder=GEN/thread
             if folder.is_symlink() or not folder.is_dir():raise RuntimeError('Output missing')
@@ -97,27 +108,54 @@ def render(raw):
 def cleanup_locked():
     now=time.monotonic()
     for jid,j in list(JOBS.items()):
-        if j['status']!='processing' and j['expires']<now:del JOBS[jid]
+        if j['status'] not in ('processing','cancelling') and j['expires']<now:del JOBS[jid]
     RATE[:]=[t for t in RATE if t>now-3600]
 def worker(jid,raw):
-    try:out=render(raw);status='ready'
+    with LOCK:
+        j=JOBS.get(jid)
+        if not j:return
+        if j.get('cancelled'):
+            j.update(status='cancelled',result=None,expires=time.monotonic()+TTL);return
+    try:out=render(raw,jid);status='ready'
     except Exception:out=None;status='failed'
     finally:
         with LOCK:
             j=JOBS.get(jid)
-            if j:j.update(status=status,result=out,expires=time.monotonic()+TTL)
+            if j:
+                if j.get('cancelled'):status,out='cancelled',None
+                j.update(status=status,result=out,proc=None,expires=time.monotonic()+TTL)
 def start(who,raw):
+    fingerprint=hashlib.sha256(raw).hexdigest()
     with LOCK:
         cleanup_locked()
-        if any(j['status']=='processing' for j in JOBS.values()) or len(RATE)>=12:return None
+        # Same owner and exact normalized image: resume existing work rather than spend a second generation.
+        for jid,j in JOBS.items():
+            if j['owner']==who and j.get('fingerprint')==fingerprint and j['status'] in ('processing','ready'):return jid
+        if any(j['status'] in ('processing','cancelling') for j in JOBS.values()) or len(RATE)>=12:return None
         # Permit only one retained result at a time, clear completed earlier scans.
         for jid in list(JOBS):
-            if JOBS[jid]['status']!='processing':del JOBS[jid]
+            if JOBS[jid]['status'] not in ('processing','cancelling'):del JOBS[jid]
         jid=secrets.token_hex(16)
-        JOBS[jid]={'owner':who,'status':'processing','result':None,'expires':time.monotonic()+TTL}
+        JOBS[jid]={'owner':who,'fingerprint':fingerprint,'status':'processing','result':None,'proc':None,'cancelled':False,'expires':time.monotonic()+TTL}
         RATE.append(time.monotonic())
     threading.Thread(target=worker,args=(jid,raw),daemon=True).start()
     return jid
+def cancel_job(who,jid):
+    with LOCK:
+        j=JOBS.get(jid)
+        if not j or j['owner']!=who:return False
+        j['cancelled']=True
+        if j['status'] in ('processing','cancelling'):
+            j['status']='cancelling';proc=j.get('proc')
+        else:
+            j.update(status='cancelled',result=None,expires=time.monotonic()+TTL);proc=None
+    if proc is not None:
+        stop_process(proc)
+        # Ensure a stubborn child cannot hold the queue indefinitely.
+        def force_stop():
+            time.sleep(3);stop_process(proc,True)
+        threading.Thread(target=force_stop,daemon=True).start()
+    return True
 def clean_loop():
     while True:
         time.sleep(30)
@@ -146,6 +184,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,{'token':token}) if token else self.reply(401,{'error':'Invalid or expired code'})
         who=owner(self.headers.get('Authorization'))
         if not who:return self.reply(401,{'error':'Pair scanner first'})
+        m=re.fullmatch(r'/v1/jobs/([a-f0-9]{32})/cancel',self.path)
+        if m:return self.reply(200,{'ok':True}) if cancel_job(who,m[1]) else self.reply(404,{'error':'Job expired'})
         if self.path!='/v1/scan':return self.reply(404,{'error':'Not found'})
         if self.headers.get('Content-Type')!='image/jpeg':return self.reply(415,{'error':'JPEG required'})
         try:raw=normalize(self.body(MAX_INPUT))
@@ -172,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
         if not m:return self.reply(404,{'error':'Not found'})
         with LOCK:
             j=JOBS.get(m[1])
-            if j and j['owner']==who and j['status']!='processing':del JOBS[m[1]]
+            if j and j['owner']==who and j['status'] not in ('processing','cancelling'):del JOBS[m[1]]
         self.reply(200,{'ok':True})
 if __name__=='__main__':
     import sys
