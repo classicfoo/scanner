@@ -8,6 +8,8 @@ public class MainActivity extends Activity{
     LinearLayout root;Bitmap source,cropped,filtered;CornerView cropView;ImageView image;int mode=0,screen=0;boolean aiPage=false,showOriginal=false;
     String captureName="",exportName="";File pageEditing=null;boolean busy=false;
     final Handler ui=new Handler(Looper.getMainLooper());
+    static final java.util.concurrent.atomic.AtomicBoolean BATCH_LOCK=new java.util.concurrent.atomic.AtomicBoolean();
+    volatile boolean batchPause=false;boolean batchRunning=false;String batchMessage="";TextView batchStatus;BatchStore.Entry batchReview;
     int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     String random(){return UUID.randomUUID().toString().replace("-","");}
     File dir(String name){File f=new File(getFilesDir(),name);f.mkdirs();return f;}
@@ -20,8 +22,20 @@ public class MainActivity extends Activity{
     void w(LinearLayout row,View b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);}
     void reset(){root=col();root.setBackgroundColor(Color.WHITE);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16),dp(10)+i.getSystemWindowInsetTop(),dp(16),dp(12)+i.getSystemWindowInsetBottom());return i;});setContentView(root);}
     void header(String title,String detail){TextView t=text(title,26,INK);t.setTypeface(null,Typeface.BOLD);root.addView(t);if(!detail.isEmpty()){TextView sub=text(detail,14,MUTED);sub.setPadding(0,dp(5),0,dp(14));root.addView(sub);}}
-    @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null){captureName=b.getString("capture","");exportName=b.getString("export","");}home();if(b==null&&Intent.ACTION_SEND.equals(getIntent().getAction())){Uri u=getIntent().getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}}
+    @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null){captureName=b.getString("capture","");exportName=b.getString("export","");}
+        if(batch().active()){batch().finishIfDone();if(batch().active()){showBatch();if(b==null&&(Intent.ACTION_SEND.equals(getIntent().getAction())||Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())))toast("Finish the current batch before importing more photos");return;}}
+        home();if(b==null&&Intent.ACTION_SEND.equals(getIntent().getAction())){Uri u=getIntent().getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}
+        else if(b==null&&Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())){ArrayList<Uri> items=getIntent().getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(items!=null)importSelected(items,false);}
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);
+        if(!Intent.ACTION_SEND.equals(intent.getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))return;
+        if(busy||batch().active()||screen!=0){toast("Finish the current scan before importing more photos");return;}
+        if(Intent.ACTION_SEND.equals(intent.getAction())){Uri u=intent.getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}
+        else{ArrayList<Uri> items=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(items!=null)importSelected(items,false);}
+    }
     @Override protected void onSaveInstanceState(Bundle b){b.putString("capture",captureName);b.putString("export",exportName);super.onSaveInstanceState(b);}
+    BatchStore batch(){return new BatchStore(new File(getFilesDir(),"scan-batch"),dir("pages"));}
     File[] pages(){File[] f=dir("pages").listFiles((d,n)->n.matches("[0-9]{13}-[a-f0-9]{32}\\.jpg"));if(f==null)return new File[0];Arrays.sort(f,Comparator.comparing(File::getName));return f;}
     Bitmap thumb(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=8;return BitmapFactory.decodeFile(f.getPath(),o);}
     void home(){
@@ -37,13 +51,18 @@ public class MainActivity extends Activity{
             Button remove=button("Remove",false,()->new AlertDialog.Builder(this).setTitle("Remove page "+number+"?").setMessage("This removes the scanned copy from this document. Your imported original remains untouched.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,k)->{if(f.delete()){originalFor(f).delete();home();}else toast("Could not remove page");}).show());r.addView(remove,new LinearLayout.LayoutParams(dp(84),dp(45)));list.addView(r);View line=new View(this);line.setBackgroundColor(LINE);list.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
         }
         if(pages.length>0){LinearLayout exports=row();w(exports,button("Save PDF",false,()->export(true,null,false)));w(exports,button("Share PDF",false,()->export(true,null,true)));root.addView(exports);}
-        LinearLayout add=row();w(add,button("Import photo",false,()->choosePhoto()));w(add,button("Scan",true,()->capture()));root.addView(add);
+        if(batch().active()){root.addView(button("Resume batch",true,()->showBatch()),new LinearLayout.LayoutParams(-1,dp(48)));}else{LinearLayout add=row();w(add,button("Import photos",false,()->choosePhoto()));w(add,button("Scan",true,()->capture()));root.addView(add);}
     }
-    void choosePhoto(){try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);}catch(Exception e){toast("No photo picker available");}}
+    void choosePhoto(){try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT);}catch(Exception e){toast("No photo picker available");}}
     void capture(){try{captureName="capture-"+random()+".jpg";File f=exchange(captureName);if(!f.createNewFile())throw new IOException();Uri uri=ScanProvider.uri(captureName);Intent i=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);i.putExtra(MediaStore.EXTRA_OUTPUT,uri);i.setClipData(ClipData.newRawUri("Capture",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);startActivityForResult(i,CAPTURE);}catch(Exception e){toast("Camera unavailable; import a photo instead");}}
     @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK)return;
         if(req==CAPTURE&&!captureName.isEmpty()){File f=exchange(captureName);if(f.length()>0)load(ScanProvider.uri(captureName));else toast("No full-size image returned by camera");}
-        if(req==IMPORT&&data!=null&&data.getData()!=null)load(data.getData());
+        if(req==IMPORT&&data!=null){
+            ArrayList<Uri> selected=new ArrayList<>();ClipData clip=data.getClipData();
+            if(clip!=null){for(int i=0;i<clip.getItemCount();i++){Uri uri=clip.getItemAt(i).getUri();if(uri!=null&&!selected.contains(uri))selected.add(uri);}}
+            else if(data.getData()!=null)selected.add(data.getData());
+            importSelected(selected,true);
+        }
         if(req==EXPORT&&data!=null&&data.getData()!=null&&!exportName.isEmpty()){String name=exportName;Uri output=data.getData();work("Saving…",()->{try(InputStream in=new FileInputStream(exchange(name));OutputStream out=getContentResolver().openOutputStream(output,"w")){if(out==null)throw new IOException();byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);}return ()->toast("Saved");});}
     }
     interface Work{Runnable run()throws Exception;}
@@ -57,8 +76,110 @@ public class MainActivity extends Activity{
         new AlertDialog.Builder(this).setTitle("Connect AI scanner").setView(content).setNegativeButton("Cancel",null).setPositiveButton("Connect",(d,k)->{
             String value=code.getText().toString().trim().toLowerCase(Locale.ROOT);
             if(!value.matches("[a-f0-9]{32}")){toast("Enter the 32-character code");return;}
-            work("Connecting…",()->{try{AiScan.pair(this,value);return ()->{if(resume&&source!=null)runAi();else home();};}catch(Exception e){return ()->{toast("Pairing failed or code expired");if(resume)showAiStart("Connect AI to clean this page.");};}});
+            work("Connecting…",()->{try{AiScan.pair(this,value);return ()->{if(batch().active()){showBatch();startBatch();}else if(resume&&source!=null)runAi();else home();};}catch(Exception e){return ()->{toast("Pairing failed or code expired");if(batch().active())showBatch();else if(resume)showAiStart("Connect AI to clean this page.");};}});
         }).show();
+    }
+    void importSelected(List<Uri> selected,boolean auto){
+        if(selected.isEmpty())return;if(batch().active()){toast("Finish the current batch first");return;}
+        if(selected.size()==1){load(selected.get(0),auto);return;}
+        if(selected.size()>BatchStore.MAX){toast("Select up to "+BatchStore.MAX+" photos at a time");return;}
+        List<Uri> uris=new ArrayList<>(selected);
+        work("Preparing "+uris.size()+" photos…",()->{
+            BatchStore store=batch();File stage=store.staging();long timestamp=System.currentTimeMillis();
+            try{
+                for(int i=0;i<uris.size();i++){
+                    BatchStore.Entry entry=BatchStore.add(stage,i,timestamp);
+                    Bitmap b=ScanImage.decode(this,uris.get(i));
+                    try{writeBitmap(b,entry.original());}finally{b.recycle();}
+                }
+                store.install(stage);
+            }catch(Exception e){BatchStore.remove(stage);throw e;}
+            return ()->{batchMessage="";showBatch();if(auto&&AiScan.paired(this))startBatch();};
+        });
+    }
+    void writeBitmap(Bitmap bitmap,File target)throws IOException{
+        File tmp=File.createTempFile("image-",".tmp",target.getParentFile());
+        try{try(FileOutputStream out=new FileOutputStream(tmp)){if(!bitmap.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException();out.getFD().sync();}if(!tmp.renameTo(target))throw new IOException();}finally{tmp.delete();}
+    }
+    void showBatch(){
+        BatchStore store=batch();store.finishIfDone();if(!store.active()){home();return;}
+        screen=6;source=null;filtered=null;image=null;reset();
+        int total=store.entries().length;
+        header("Batch scan",total+" photos · "+store.ready()+" ready to review · "+store.pending()+" awaiting cleanup");
+        batchStatus=text(batchMessage.isEmpty()?"AI cleans one page at a time, in selection order.":batchMessage,14,MUTED);
+        batchStatus.setPadding(0,0,0,dp(12));root.addView(batchStatus);
+        ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+        for(BatchStore.Entry e:store.entries()){
+            LinearLayout r=row();r.setPadding(0,dp(7),0,dp(7));
+            ImageView preview=new ImageView(this);preview.setImageBitmap(thumb(e.ready()?e.clean():e.original()));preview.setScaleType(ImageView.ScaleType.FIT_CENTER);r.addView(preview,new LinearLayout.LayoutParams(dp(56),dp(74)));
+            LinearLayout details=col();details.setPadding(dp(12),0,0,0);details.addView(text("Page "+store.number(e),16,INK));details.addView(text(store.done(e)?"Reviewed":e.ready()?"Ready to review":"Waiting",13,MUTED));r.addView(details,new LinearLayout.LayoutParams(0,-2,1));list.addView(r);
+        }
+        if(batchRunning){
+            Button pause=button(batchPause?"Pausing after this page…":"Pause after this page",false,()->{});
+            pause.setOnClickListener(v->{batchPause=true;pause.setText("Pausing after this page…");pause.setEnabled(false);});pause.setEnabled(!batchPause);root.addView(pause,new LinearLayout.LayoutParams(-1,dp(48)));return;
+        }
+        if(store.pending()>0){
+            Button run=button(AiScan.paired(this)?"Continue cleanup":"Connect AI",true,()->{if(AiScan.paired(this))startBatch();else pair(false);});root.addView(run,new LinearLayout.LayoutParams(-1,dp(48)));
+        }
+        if(store.review()!=null){
+            Button review=button(store.pending()==0?"Review scans":"Review next page",store.pending()==0,()->reviewNextBatch());root.addView(review,new LinearLayout.LayoutParams(-1,dp(48)));
+        }
+        LinearLayout bottom=row();w(bottom,button("Back",false,()->home()));w(bottom,button("Discard batch",false,()->new AlertDialog.Builder(this).setTitle("Discard unfinished batch?").setMessage("Reviewed pages and original photos remain unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Discard",(d,k)->{BatchStore.remove(store.root);home();}).show()));root.addView(bottom);
+    }
+    void batchUpdate(String message){ui.post(()->{if(!isDestroyed()&&!isFinishing()&&screen==6){batchMessage=message;showBatch();}});}
+    void startBatch(){
+        if(batchRunning||busy)return;
+        BatchStore store=batch();if(!store.active())return;if(!AiScan.paired(this)){pair(false);return;}
+        if(!BATCH_LOCK.compareAndSet(false,true)){toast("Batch already processing");return;}
+        batchRunning=true;batchPause=false;busy=true;batchMessage="Starting AI cleanup…";showBatch();
+        new Thread(()->{
+            String status="All available scans are ready to review.";
+            try{
+                while(!batchPause&&!isDestroyed()){
+                    BatchStore.Entry entry=store.next();if(entry==null)break;
+                    String id=entry.id();
+                    batchUpdate("Cleaning page "+store.number(entry)+" of "+store.entries().length+"…");
+                    // Persist the job ID so reopening does not resubmit a known request.
+                    if(id.isEmpty()){
+                        if(entry.attempted().exists()){status="A previous request was interrupted. Review this page and tap Retry to send it again.";break;}
+                        BatchStore.attempted(entry);
+                        id=AiScan.start(this,java.nio.file.Files.readAllBytes(entry.original().toPath()));
+                        BatchStore.noteJob(entry,id);
+                    }
+                    Bitmap cleaned=AiScan.await(this,id);
+                    try{writeBitmap(cleaned,entry.clean());}finally{cleaned.recycle();}
+                    AiScan.ack(this,id);
+                }
+                if(batchPause)status="Paused. Completed pages are saved for review.";
+            }catch(SecurityException e){Credentials.clear(this);status="Reconnect AI to continue. Your photos are safe.";}
+            catch(AiScan.JobUnavailable e){status="One cleanup failed or expired. Review that page and retry, or use the original.";}
+            catch(Exception e){status="Cleanup paused. Check internet or the AI service, then continue. If a request was interrupted, review that page to retry.";}
+            BATCH_LOCK.set(false);
+            final String message=status;
+            ui.post(()->{busy=false;batchRunning=false;if(!isDestroyed()&&!isFinishing()){batchMessage=message;showBatch();}});
+        },"scanner-batch").start();
+    }
+    Bitmap batchPreview(File f){BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),b);int sample=1;while(Math.max(b.outWidth,b.outHeight)/sample>2000)sample*=2;b.inJustDecodeBounds=false;b.inSampleSize=sample;return BitmapFactory.decodeFile(f.getPath(),b);}
+    void reviewNextBatch(){
+        BatchStore store=batch();store.finishIfDone();BatchStore.Entry entry=store.review();
+        if(entry==null){store.finishIfDone();home();return;}
+        work("Opening page…",()->{
+            Bitmap original=batchPreview(entry.original());if(original==null)throw new IOException();
+            Bitmap cleaned=entry.ready()?batchPreview(entry.clean()):null;if(entry.ready()&&cleaned==null)throw new IOException();
+            return ()->{source=original;filtered=cleaned;batchReview=entry;showOriginal=cleaned==null;showBatchReview();};
+        });
+    }
+    void showBatchReview(){
+        screen=7;BatchStore store=batch();BatchStore.Entry e=batchReview;reset();
+        header("Page "+store.number(e)+" of "+store.entries().length,filtered!=null?"Compare AI scan against the original before adding.":"No AI result yet. Retry cleanup or use the original.");
+        ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setImageBitmap(showOriginal?source:filtered);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        if(filtered!=null){LinearLayout toggle=row();w(toggle,button("AI scan",!showOriginal,()->{showOriginal=false;showBatchReview();}));w(toggle,button("Original",showOriginal,()->{showOriginal=true;showBatchReview();}));root.addView(toggle);}
+        else if(e.attempted().exists()){
+            root.addView(button("Retry AI cleanup",false,()->new AlertDialog.Builder(this).setTitle("Retry this page?").setMessage("A previous request may have completed. Retrying sends this selected photo again.").setNegativeButton("Cancel",null).setPositiveButton("Retry",(d,k)->{try{BatchStore.retry(e);showBatch();startBatch();}catch(IOException ex){toast("Could not retry");}}).show()),new LinearLayout.LayoutParams(-1,dp(48)));
+        }else root.addView(button("Clean with AI",false,()->{showBatch();startBatch();}),new LinearLayout.LayoutParams(-1,dp(48)));
+        LinearLayout actions=row();w(actions,button("Back",false,()->showBatch()));
+        w(actions,button("Skip",false,()->work("Skipping…",()->{BatchStore.skip(e);return ()->reviewNextBatch();})));
+        w(actions,button(showOriginal?"Use original":"Add page",true,()->{boolean keepOriginal=showOriginal;work("Saving page…",()->{store.commit(e,keepOriginal);return ()->reviewNextBatch();});}));root.addView(actions);
     }
     void showAiStart(String detail){
         screen=4;reset();header("Scan document",detail);
@@ -115,5 +236,5 @@ public class MainActivity extends Activity{
         return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"Scan "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
     });}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
-    @Override public void onBackPressed(){if(busy)return;if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen!=0)home();else super.onBackPressed();}
+    @Override public void onBackPressed(){if(busy){if(batchRunning){batchPause=true;toast("Pausing after the current page");}return;}if(screen==7){showBatch();}else if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen!=0)home();else super.onBackPressed();}
 }

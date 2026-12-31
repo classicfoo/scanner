@@ -1,0 +1,28 @@
+package com.classicfoo.scanner;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+class BatchStoreTest {
+    static void ck(boolean x,String label){if(!x)throw new AssertionError(label);}
+    public static void main(String[] args)throws Exception{
+        File base=Files.createTempDirectory("batch-test-").toFile();try{
+            File pages=new File(base,"pages");pages.mkdir();File root=new File(base,"batch");
+            BatchStore b=new BatchStore(root,pages);File stage=b.staging();
+            for(int i=0;i<3;i++){BatchStore.Entry e=BatchStore.add(stage,i,1234567890123L);BatchStore.atomic(e.original(),new byte[]{(byte)i});}
+            b.install(stage);ck(b.active()&&b.pending()==3,"all staged");
+            BatchStore.Entry first=b.next();ck(b.number(first)==1,"selection order");
+            BatchStore.attempted(first);BatchStore.noteJob(first,"a".repeat(32));
+            BatchStore reopened=new BatchStore(root,pages);
+            ck(reopened.next().id().equals("a".repeat(32)),"job persisted");
+            BatchStore.atomic(first.clean(),new byte[]{8});ck(reopened.pending()==2&&reopened.ready()==1,"completed output retained");
+            ck(reopened.number(reopened.next())==2,"next pending");
+            reopened.commit(first,false);reopened.commit(first,false);ck(pages.listFiles().length==2,"idempotent save and source copy");
+            BatchStore.Entry second=reopened.review();ck(reopened.number(second)==2,"review order");
+            BatchStore.attempted(second);BatchStore.retry(second);ck(!second.attempted().exists()&&second.id().isEmpty(),"explicit retry resets request");
+            reopened.commit(second,true);ck(pages.listFiles().length==3,"use original");
+            BatchStore.Entry third=reopened.review();ck(reopened.number(third)==3,"third page");BatchStore.skip(third);
+            ck(reopened.remaining()==0,"review complete");reopened.finishIfDone();ck(!root.exists()&&pages.listFiles().length==3,"finish retains accepted pages");
+            System.out.println("Bulk staging, order, resume, retry, idempotent review, source preservation and cleanup passed");
+        }finally{BatchStore.remove(base);}
+    }
+}
