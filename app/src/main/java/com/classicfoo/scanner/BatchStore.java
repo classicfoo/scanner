@@ -59,6 +59,7 @@ final class BatchStore {
         copy(original?e.original():e.clean(),dest);
         atomic(e.saved(),new byte[]{1});
     }
+    void commitAllReady()throws IOException{Entry[] all=entries();for(Entry e:all)if(!done(e)&&!e.ready())throw new IOException("Not all pages are ready");for(Entry e:all)if(!done(e))commit(e,false);}
     void finishIfDone(){if(active()&&remaining()==0)remove(root);}
     static void remove(File f){if(f.isDirectory()){File[] list=f.listFiles();if(list!=null)for(File x:list)remove(x);}f.delete();}
 }

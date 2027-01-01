@@ -22,7 +22,17 @@ class BatchStoreTest {
             reopened.commit(second,true);ck(pages.listFiles().length==3,"use original");
             BatchStore.Entry third=reopened.review();ck(reopened.number(third)==3,"third page");BatchStore.skip(third);
             ck(reopened.remaining()==0,"review complete");reopened.finishIfDone();ck(!root.exists()&&pages.listFiles().length==3,"finish retains accepted pages");
-            System.out.println("Bulk staging, order, resume, retry, idempotent review, source preservation and cleanup passed");
+            File stage2=reopened.staging();
+            BatchStore.Entry x=BatchStore.add(stage2,0,1234567890223L),y=BatchStore.add(stage2,1,1234567890223L);
+            BatchStore.atomic(x.original(),new byte[]{3});BatchStore.atomic(x.clean(),new byte[]{7});
+            BatchStore.atomic(y.original(),new byte[]{4});reopened.install(stage2);
+            try{reopened.commitAllReady();throw new AssertionError("Missing page exported");}catch(IOException expected){}
+            ck(pages.listFiles().length==3,"not-ready batch unchanged");
+            BatchStore.atomic(reopened.entries()[1].clean(),new byte[]{8});
+            reopened.commitAllReady();reopened.commitAllReady();
+            ck(pages.listFiles().length==7,"all ready and no duplicate export");
+            reopened.finishIfDone();
+            System.out.println("Bulk staging, order, resume, retry, idempotent review, source preservation, all-ready export and cleanup passed");
         }finally{BatchStore.remove(base);}
     }
 }

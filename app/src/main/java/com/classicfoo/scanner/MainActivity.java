@@ -5,7 +5,7 @@ import java.io.*;import java.util.*;import java.text.SimpleDateFormat;
 public class MainActivity extends Activity{
     static final int INK=0xff202020,MUTED=0xff666666,LINE=0xffdedede;
     static final int CAPTURE=20,IMPORT=21,EXPORT=22;
-    LinearLayout root;Bitmap source,cropped,filtered;CornerView cropView;ImageView image;int mode=0,screen=0;boolean aiPage=false,showOriginal=false;
+    LinearLayout root;Bitmap source,cropped,filtered;CornerView cropView;ZoomPhotoView image;int mode=0,screen=0;boolean aiPage=false,showOriginal=false;
     String captureName="",exportName="";File pageEditing=null;boolean busy=false;
     final Handler ui=new Handler(Looper.getMainLooper());
     boolean batchRunning=false;long lastScanState=-1;boolean scanReceiverRegistered=false;String batchMessage="";TextView batchStatus;BatchStore.Entry batchReview;
@@ -210,8 +210,12 @@ public class MainActivity extends Activity{
         if(store.pending()>0){
             Button run=button(AiScan.paired(this)?"Continue cleanup":"Connect AI",true,()->{if(AiScan.paired(this))startBatch();else pair(false);});root.addView(run,new LinearLayout.LayoutParams(-1,dp(48)));
         }
+        if(store.pending()==0&&store.ready()>0){
+            Button all=button("Add all & export",true,()->work("Adding scans…",()->{store.commitAllReady();store.finishIfDone();return ()->{home();exportMenu();};}));
+            root.addView(all,new LinearLayout.LayoutParams(-1,dp(48)));
+        }
         if(store.review()!=null){
-            Button review=button(store.pending()==0?"Review scans":"Review next page",store.pending()==0,()->reviewNextBatch());root.addView(review,new LinearLayout.LayoutParams(-1,dp(48)));
+            Button review=button(store.pending()==0?"Review individually":"Review next page",store.pending()!=0,()->reviewNextBatch());root.addView(review,new LinearLayout.LayoutParams(-1,dp(48)));
         }
         LinearLayout bottom=row();w(bottom,button("Back",false,()->home()));w(bottom,button("Discard batch",false,()->new AlertDialog.Builder(this).setTitle("Discard unfinished batch?").setMessage("Reviewed pages and original photos remain unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Discard",(d,k)->{BatchStore.remove(store.root);home();}).show()));root.addView(bottom);
     }
@@ -220,11 +224,11 @@ public class MainActivity extends Activity{
         if(!batch().active())return;if(!AiScan.paired(this)){pair(false);return;}
         ScanProcessingService.start(this,true);refreshScanState();
     }
-    Bitmap batchPreview(File f){BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),b);int sample=1;while(Math.max(b.outWidth,b.outHeight)/sample>2000)sample*=2;b.inJustDecodeBounds=false;b.inSampleSize=sample;return BitmapFactory.decodeFile(f.getPath(),b);}
+    Bitmap batchPreview(File f){BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),b);int sample=1;while(Math.max(b.outWidth,b.outHeight)/sample>3500)sample*=2;b.inJustDecodeBounds=false;b.inSampleSize=sample;return BitmapFactory.decodeFile(f.getPath(),b);}
     void showReadyPreview(BatchStore.Entry entry){
         if(!entry.ready())return;screen=9;reset();
         header("Page "+batch().number(entry),"AI scan · compare with original");
-        ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        ZoomPhotoView preview=new ZoomPhotoView(this);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout toggles=row();Button ai=button("AI scan",true,()->{}),original=button("Original",false,()->{});
         w(toggles,ai);w(toggles,original);root.addView(toggles);
         final java.util.concurrent.atomic.AtomicInteger sequence=new java.util.concurrent.atomic.AtomicInteger();
@@ -251,18 +255,18 @@ public class MainActivity extends Activity{
     void showBatchReview(){
         screen=7;BatchStore store=batch();BatchStore.Entry e=batchReview;reset();
         header("Page "+store.number(e)+" of "+store.entries().length,filtered!=null?"Compare AI scan against the original before adding.":"No AI result yet. Retry cleanup or use the original.");
-        ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setImageBitmap(showOriginal?source:filtered);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(showOriginal?source:filtered);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         if(filtered!=null){LinearLayout toggle=row();w(toggle,button("AI scan",!showOriginal,()->{showOriginal=false;showBatchReview();}));w(toggle,button("Original",showOriginal,()->{showOriginal=true;showBatchReview();}));root.addView(toggle);}
         else if(e.attempted().exists()){
             root.addView(button("Retry AI cleanup",false,()->new AlertDialog.Builder(this).setTitle("Retry this page?").setMessage("A previous request may have completed. Retrying sends this selected photo again.").setNegativeButton("Cancel",null).setPositiveButton("Retry",(d,k)->{try{BatchStore.retry(e);showBatch();startBatch();}catch(IOException ex){toast("Could not retry");}}).show()),new LinearLayout.LayoutParams(-1,dp(48)));
         }else root.addView(button("Clean with AI",false,()->{showBatch();startBatch();}),new LinearLayout.LayoutParams(-1,dp(48)));
         LinearLayout actions=row();w(actions,button("Back",false,()->showBatch()));
-        w(actions,button("Skip",false,()->work("Skipping…",()->{BatchStore.skip(e);return ()->reviewNextBatch();})));
+        Button exclude=button("Exclude",false,()->work("Excluding page…",()->{BatchStore.skip(e);return ()->reviewNextBatch();}));exclude.setContentDescription("Exclude this page from the document");w(actions,exclude);
         w(actions,button(showOriginal?"Use original":"Add page",true,()->{boolean keepOriginal=showOriginal;work("Saving page…",()->{store.commit(e,keepOriginal);return ()->reviewNextBatch();});}));root.addView(actions);
     }
     void showAiStart(String detail){
         screen=4;reset();header("Scan document",detail);
-        ImageView preview=new ImageView(this);preview.setImageBitmap(source);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(source);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout controls=row();w(controls,button("Cancel",false,()->discardSingle()));w(controls,button(AiScan.paired(this)?"Clean scan":"Connect AI",true,()->{if(AiScan.paired(this))runAi();else pair(true);}));root.addView(controls);
         Button local=button("Use offline crop instead",false,()->work("Finding edges…",()->{float[] c=ScanImage.detect(source);return ()->{aiPage=false;showCrop(c);};}));root.addView(local,new LinearLayout.LayoutParams(-1,dp(48)));
     }
@@ -273,13 +277,13 @@ public class MainActivity extends Activity{
     void showSingleProgress(String message){
         screen=8;reset();header("Cleaning document",message+" You can switch apps while this runs.");
         if(source==null&&singleDraft().isFile())source=BitmapFactory.decodeFile(singleDraft().getPath());
-        ImageView preview=new ImageView(this);preview.setImageBitmap(source);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(source);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);root.addView(progress,new LinearLayout.LayoutParams(-1,dp(6)));
         Button cancel=button("Cancel",false,()->{});cancel.setOnClickListener(v->{ScanProcessingService.cancel(this);cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));
     }
     void showAiReview(){
         screen=5;reset();header("Review scan","AI-generated copy. Check text, numbers and signatures against the original.");
-        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xffeeeeee);image.setImageBitmap(showOriginal?source:filtered);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
+        image=new ZoomPhotoView(this);image.setBackgroundColor(0xffeeeeee);image.setImageBitmap(showOriginal?source:filtered);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout toggle=row();w(toggle,button("AI scan",!showOriginal,()->{showOriginal=false;showAiReview();}));w(toggle,button("Original",showOriginal,()->{showOriginal=true;showAiReview();}));root.addView(toggle);
         LinearLayout actions=row();w(actions,button("Cancel",false,()->discardSingle()));w(actions,button(showOriginal?"Use original":"Add page",true,()->{if(showOriginal){filtered=source;aiPage=false;}savePage();}));root.addView(actions);
     }
@@ -293,7 +297,7 @@ public class MainActivity extends Activity{
     }
     void showFilter(){
         screen=2;reset();header("Review scan","Check that all text and signatures remain readable.");
-        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(filtered);image.setBackgroundColor(0xffeeeeee);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
+        image=new ZoomPhotoView(this);image.setImageBitmap(filtered);image.setBackgroundColor(0xffeeeeee);root.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout modes=row();String[] labels={"Colour","Grey","Remove shadows"};for(int i=0;i<3;i++){int selected=i;Button choice=button(labels[i],mode==i,()->changeFilter(selected));choice.setTextSize(13);choice.setContentDescription(i==2?"Remove shadows, clean grayscale":labels[i]);w(modes,choice);}root.addView(modes);
         LinearLayout actions=row();w(actions,button("Back",false,()->{filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}));w(actions,button("Add page",true,()->savePage()));root.addView(actions);
     }
@@ -301,8 +305,8 @@ public class MainActivity extends Activity{
     void savePage(){Bitmap b=filtered,original=source;boolean keep=aiPage;work("Saving page…",()->{File d=dir("pages"),tmp=File.createTempFile("page-",".tmp",d);File f=new File(d,String.format(Locale.US,"%013d",System.currentTimeMillis())+"-"+random()+".jpg");File side=originalFor(f);try{try(FileOutputStream out=new FileOutputStream(tmp)){if(!b.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}if(keep){try(FileOutputStream out=new FileOutputStream(side)){if(!original.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}}if(!tmp.renameTo(f))throw new IOException();}catch(Exception e){tmp.delete();side.delete();throw e;}singleDraft().delete();singleClean().delete();return ()->home();});}
     void review(File f){
         screen=3;pageEditing=f;reset();header("Scanned page",originalFor(f).isFile()?"AI-generated copy. Original available for comparison.":"Save or share the cleaned image.");
-        ImageView preview=new ImageView(this);preview.setImageBitmap(BitmapFactory.decodeFile(f.getPath()));preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
-        if(originalFor(f).isFile()){LinearLayout compare=row();w(compare,button("AI scan",false,()->preview.setImageBitmap(BitmapFactory.decodeFile(f.getPath()))));w(compare,button("Original",false,()->preview.setImageBitmap(BitmapFactory.decodeFile(originalFor(f).getPath()))));root.addView(compare);Button saveOriginal=button("Save original",false,()->export(false,originalFor(f),false));root.addView(saveOriginal,new LinearLayout.LayoutParams(-1,dp(48)));}
+        ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(batchPreview(f));preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        if(originalFor(f).isFile()){LinearLayout compare=row();w(compare,button("AI scan",false,()->preview.setImageBitmap(batchPreview(f))));w(compare,button("Original",false,()->preview.setImageBitmap(batchPreview(originalFor(f)))));root.addView(compare);Button saveOriginal=button("Save original",false,()->export(false,originalFor(f),false));root.addView(saveOriginal,new LinearLayout.LayoutParams(-1,dp(48)));}
         LinearLayout actions=row();w(actions,button("Back",false,()->home()));w(actions,button("Save image",false,()->saveImages(new File[]{f})));w(actions,button("Share image",true,()->export(false,f,true)));root.addView(actions);
     }
     File generatePdf(File[] pages,File output)throws Exception{
