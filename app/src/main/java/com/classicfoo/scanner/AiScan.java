@@ -88,7 +88,7 @@ final class AiScan {
     private static Bitmap cleanBytes(Context c,byte[] bytes,Control control,File output)throws Exception{
         byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
         StringBuilder hex=new StringBuilder();for(byte b:hash)hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
-        String fingerprint=hex.toString();android.content.SharedPreferences p=c.getSharedPreferences("single-scan-resume",Context.MODE_PRIVATE);
+        String fingerprint=hex.toString();android.content.SharedPreferences p=c.getSharedPreferences(DocumentStore.singlePrefs(output==null?DocumentStore.LEGACY:DocumentStore.idForRoot(c.getFilesDir(),output.getParentFile())),Context.MODE_PRIVATE);
         String id=fingerprint.equals(p.getString("fingerprint",""))?p.getString("id",""):"";
         if(!id.matches("[a-f0-9]{32}")){
             checkCancel(c,control,"");id=start(c,bytes);p.edit().putString("fingerprint",fingerprint).putString("id",id).commit();

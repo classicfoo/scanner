@@ -6,7 +6,7 @@ public class MainActivity extends Activity{
     static final int INK=0xff202020,MUTED=0xff666666,LINE=0xffdedede;
     static final int CAPTURE=20,IMPORT=21,EXPORT=22;
     LinearLayout root;Bitmap source,cropped,filtered;CornerView cropView;ZoomPhotoView image;int mode=0,screen=0;boolean aiPage=false,showOriginal=false;
-    String captureName="",exportName="";File pageEditing=null;boolean busy=false;
+    String captureName="",exportName="",documentId=null;File pageEditing=null;boolean busy=false;
     final Handler ui=new Handler(Looper.getMainLooper());
     boolean batchRunning=false;long lastScanState=-1;boolean scanReceiverRegistered=false;String batchMessage="";TextView batchStatus;BatchStore.Entry batchReview;
     int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
@@ -35,6 +35,8 @@ public class MainActivity extends Activity{
         ScanProcessingService.State st=ScanProcessingService.snapshot();
         if(st.version==0||st.version==lastScanState)return;
         lastScanState=st.version;
+        if(st.running&&!Objects.equals(documentId,st.document))selectDocument(st.document);
+        if(!Objects.equals(documentId,st.document))return;
         if(st.running){
             busy=true;batchRunning=st.batch;batchMessage=st.message;
             if(st.batch){if(screen!=9)showBatch();}else showSingleProgress(st.message);
@@ -45,28 +47,114 @@ public class MainActivity extends Activity{
             else home();
         }
     }
-    @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null){captureName=b.getString("capture","");exportName=b.getString("export","");}
-        ScanProcessingService.State running=ScanProcessingService.snapshot();if(running.running){refreshScanState();return;}lastScanState=running.version;
-        if(batch().active()){batch().finishIfDone();if(batch().active()){showBatch();if(getPreferences(MODE_PRIVATE).getBoolean("resume-batch",false)&&AiScan.paired(this))startBatch();if(b==null&&(Intent.ACTION_SEND.equals(getIntent().getAction())||Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())))toast("Finish the current batch before importing more photos");return;}}
-        if(singleDraft().isFile()&&(b!=null||(!Intent.ACTION_SEND.equals(getIntent().getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())))){source=BitmapFactory.decodeFile(singleDraft().getPath());if(source!=null){if(restoreSingleResult())return;showAiStart("Resume your last scan.");if(getPreferences(MODE_PRIVATE).getBoolean("resume-single",false)&&AiScan.paired(this))runAi();return;}}
-        home();if(b==null&&Intent.ACTION_SEND.equals(getIntent().getAction())){Uri u=getIntent().getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}
-        else if(b==null&&Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())){ArrayList<Uri> items=getIntent().getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(items!=null)importSelected(items,false);}
+    DocumentStore documents(){return new DocumentStore(getFilesDir());}
+    boolean selectDocument(String id){
+        if(!documents().exists(id))return false;
+        documentId=id;getPreferences(MODE_PRIVATE).edit().putString("open-document",id).apply();return true;
     }
+    SharedPreferences resumePrefs(){return getSharedPreferences(DocumentStore.resumePrefs(documentId),MODE_PRIVATE);}
+    File documentRoot(){return documents().root(documentId);}
+    File pageDir(){File f=documents().pageDir(documentId);f.mkdirs();return f;}
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        if(b!=null){captureName=b.getString("capture","");exportName=b.getString("export","");}
+        ScanProcessingService.State running=ScanProcessingService.snapshot();
+        if(running.running){selectDocument(running.document);refreshScanState();return;}
+        lastScanState=running.version;
+        String target=getIntent().getStringExtra("document");
+        if(b!=null)target=b.getString("document");
+        if(target==null)target=getPreferences(MODE_PRIVATE).getString("open-document",null);
+        if(target==null&&!getPreferences(MODE_PRIVATE).getBoolean("documents-introduced",false)&&documents().unfinished(DocumentStore.LEGACY))target=DocumentStore.LEGACY;
+        if(documents().hasLegacy()&&!documents().titles(DocumentStore.LEGACY).exists()){try{documents().rename(DocumentStore.LEGACY,"Existing scans");}catch(IOException ignored){}}
+        getPreferences(MODE_PRIVATE).edit().putBoolean("documents-introduced",true).apply();
+        if(target!=null)selectDocument(target);
+        if(b==null&&isShare(getIntent())){showDocuments();chooseImportDocument(getIntent());return;}
+        if(documentId!=null){openCurrent(true);return;}
+        showDocuments();
+    }
+    boolean isShare(Intent i){return Intent.ACTION_SEND.equals(i.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(i.getAction());}
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
-        if(!Intent.ACTION_SEND.equals(intent.getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))return;
-        if(busy||batch().active()||singleDraft().isFile()||screen!=0){toast("Finish the current scan before importing more photos");return;}
+        if(!isShare(intent)){
+            String id=intent.getStringExtra("document");
+            if(!busy&&selectDocument(id))openCurrent(true);
+            return;
+        }
+        if(busy||ScanProcessingService.snapshot().running){toast("Finish the current scan before importing more photos");return;}
+        chooseImportDocument(intent);
+    }
+    void chooseImportDocument(Intent intent){
+        if(busy)return;
+        String[] ids=documents().ids();ArrayList<String> choices=new ArrayList<>();
+        for(String id:ids)if(!documents().unfinished(id))choices.add(id);
+        ArrayList<String> labels=new ArrayList<>();labels.add("New document");
+        for(String id:choices)labels.add(documents().title(id));
+        new AlertDialog.Builder(this).setTitle("Import into").setItems(labels.toArray(new String[0]),(d,i)->{
+            if(i==0)nameDocument(null,()->importShared(intent));
+            else if(selectDocument(choices.get(i-1))){home();importShared(intent);}
+        }).setNegativeButton("Cancel",null).show();
+    }
+    void importShared(Intent intent){
+        if(documentId==null||documents().unfinished(documentId))return;
         if(Intent.ACTION_SEND.equals(intent.getAction())){Uri u=intent.getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}
         else{ArrayList<Uri> items=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(items!=null)importSelected(items,false);}
     }
-    @Override protected void onSaveInstanceState(Bundle b){b.putString("capture",captureName);b.putString("export",exportName);super.onSaveInstanceState(b);}
-    BatchStore batch(){return new BatchStore(new File(getFilesDir(),"scan-batch"),dir("pages"));}
-    File[] pages(){File[] f=dir("pages").listFiles((d,n)->n.matches("[0-9]{13}-[a-f0-9]{32}\\.jpg"));if(f==null)return new File[0];Arrays.sort(f,Comparator.comparing(File::getName));return f;}
-    Bitmap thumb(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=8;return BitmapFactory.decodeFile(f.getPath(),o);}
-    void home(){
-        screen=0;pageEditing=null;source=null;cropped=null;filtered=null;cropView=null;image=null;aiPage=false;showOriginal=false;reset();File[] pages=pages();
+    @Override protected void onSaveInstanceState(Bundle b){b.putString("capture",captureName);b.putString("export",exportName);b.putString("document",documentId);super.onSaveInstanceState(b);}
+    BatchStore batch(){pageDir();return documents().batch(documentId);}
+    File[] pages(){return documents().pages(documentId);}
+    void openCurrent(boolean resume){
+        if(documentId==null){showDocuments();return;}
+        if(batch().active()){batch().finishIfDone();if(batch().active()){
+            showBatch();if(resume&&resumePrefs().getBoolean("resume-batch",false)&&AiScan.paired(this))startBatch();return;
+        }}
+        if(singleDraft().isFile()){
+            source=BitmapFactory.decodeFile(singleDraft().getPath());
+            if(source!=null){if(restoreSingleResult())return;showAiStart("Resume your last scan.");if(resume&&resumePrefs().getBoolean("resume-single",false)&&AiScan.paired(this))runAi();return;}
+        }
+        home();
+    }
+    void showDocuments(){
+        if(ScanProcessingService.snapshot().running){moveTaskToBack(true);return;}
+        documentId=null;getPreferences(MODE_PRIVATE).edit().remove("open-document").apply();
+        screen=10;pageEditing=null;source=null;cropped=null;filtered=null;cropView=null;image=null;aiPage=false;showOriginal=false;reset();
         LinearLayout bar=row();TextView title=text("Scanner",28,INK);title.setTypeface(null,Typeface.BOLD);title.setGravity(Gravity.CENTER_VERTICAL);bar.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
         ImageButton more=icon(R.drawable.ic_more,"Scanner settings",()->scannerSettings());bar.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(bar);
+        if(!AiScan.paired(this))root.addView(button("Connect AI",false,()->pair(false)),new LinearLayout.LayoutParams(-1,dp(48)));
+        ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+        String[] ids=documents().ids();
+        if(ids.length==0){TextView empty=text("No documents yet",19,MUTED);empty.setGravity(Gravity.CENTER);empty.setPadding(0,dp(65),0,dp(35));list.addView(empty);}
+        for(String id:ids){
+            File[] pages=documents().pages(id);LinearLayout item=row();item.setPadding(0,dp(10),0,dp(10));
+            ImageView img=new ImageView(this);img.setBackgroundColor(0xffeeeeee);img.setScaleType(ImageView.ScaleType.FIT_CENTER);img.setImageResource(R.drawable.ic_scanner);
+            if(pages.length>0){Bitmap b=thumb(pages[0]);if(b!=null)img.setImageBitmap(b);}item.addView(img,new LinearLayout.LayoutParams(dp(54),dp(70)));
+            LinearLayout details=col();details.setPadding(dp(12),0,0,0);TextView label=text(documents().title(id),18,INK);label.setTypeface(null,Typeface.BOLD);details.addView(label);
+            details.addView(text(pages.length+(pages.length==1?" page":" pages")+(documents().unfinished(id)?" · Unfinished scan":""),14,MUTED));
+            item.addView(details,new LinearLayout.LayoutParams(0,-2,1));Runnable open=()->{if(selectDocument(id))openCurrent(true);};
+            img.setOnClickListener(v->open.run());details.setOnClickListener(v->open.run());
+            ImageButton actions=icon(R.drawable.ic_more,"Rename "+documents().title(id),()->nameDocument(id,null));item.addView(actions,new LinearLayout.LayoutParams(dp(48),dp(48)));
+            list.addView(item);View line=new View(this);line.setBackgroundColor(LINE);list.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
+        }
+        root.addView(button("New document",true,()->nameDocument(null,null)),new LinearLayout.LayoutParams(-1,dp(48)));
+    }
+    void nameDocument(String id,Runnable after){
+        EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Document name");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+        if(id!=null){name.setText(documents().title(id));name.setSelection(name.length());}
+        LinearLayout box=col();box.setPadding(dp(20),dp(8),dp(20),0);box.addView(name);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(id==null?"New document":"Rename document").setView(box).setNegativeButton("Cancel",null).setPositiveButton(id==null?"Create":"Save",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Enter a document name");return;}
+            try{
+                if(id==null){String created=documents().create(value);selectDocument(created);dialog.dismiss();home();if(after!=null)after.run();}
+                else{documents().rename(id,value);dialog.dismiss();if(documentId==null)showDocuments();else home();}
+            }catch(IOException e){toast("Could not save document name");}
+        }));dialog.show();
+    }
+    Bitmap thumb(File f){BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=8;return BitmapFactory.decodeFile(f.getPath(),o);}
+    void home(){
+        if(documentId==null){showDocuments();return;}
+        screen=0;pageEditing=null;source=null;cropped=null;filtered=null;cropView=null;image=null;aiPage=false;showOriginal=false;reset();File[] pages=pages();
+        LinearLayout bar=row();Button back=button("‹",false,()->showDocuments());back.setContentDescription("All documents");bar.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));TextView title=text(documents().title(documentId),24,INK);title.setPadding(dp(8),0,0,0);title.setTypeface(null,Typeface.BOLD);title.setGravity(Gravity.CENTER_VERTICAL);bar.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
+        ImageButton more=icon(R.drawable.ic_more,"Rename document",()->nameDocument(documentId,null));bar.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(bar);
         if(!AiScan.paired(this)){root.addView(button("Connect AI",false,()->pair(false)),new LinearLayout.LayoutParams(-1,dp(48)));}
         if(pages.length>0){TextView count=text(pages.length+(pages.length==1?" page":" pages"),14,MUTED);count.setPadding(0,0,0,dp(8));root.addView(count);}
         ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
@@ -89,6 +177,7 @@ public class MainActivity extends Activity{
             else new AlertDialog.Builder(this).setTitle("AI scanning").setMessage("Selected photos are sent to your VPS and OpenAI for image editing. AI can change details. Check the result against the original before using it.").setPositiveButton("OK",null).show();
         }).show();
     }
+    String safeTitle(){String title=documents().title(documentId).replace('\\','_').replaceAll("[\\/:*?\"<>|\\p{Cntrl}]","_").trim();return title.isEmpty()?"Scan":title;}
     void exportMenu(){
         File[] selected=pages();if(selected.length==0)return;
         LinearLayout body=col();body.setPadding(dp(20),dp(8),dp(20),dp(14));
@@ -114,7 +203,7 @@ public class MainActivity extends Activity{
         if(selected.length==0)return;
         work("Saving images…",()->{
             ContentResolver resolver=getContentResolver();long now=System.currentTimeMillis();
-            String prefix="Scan-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date(now))+"-"+random().substring(0,8);
+            String prefix=safeTitle()+"-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date(now))+"-"+random().substring(0,8);
             int count;try(CompactScan prepared=new CompactScan()){count=ImageExport.save(prepared.prepare(selected,getCacheDir(),compact),prefix,new ImageExport.Destination<Uri>(){
                 @Override public Uri create(String name,int index)throws IOException{
                     ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,name);
@@ -162,10 +251,10 @@ public class MainActivity extends Activity{
     interface Work{Runnable run()throws Exception;}
     void work(String name,Work task){if(busy)return;busy=true;ProgressDialog p=new ProgressDialog(this);p.setMessage(name);p.setCancelable(false);p.show();new Thread(()->{try{Runnable result=task.run();ui.post(()->{busy=false;if(!isFinishing()&&!isDestroyed()){p.dismiss();result.run();}});}catch(Throwable e){ui.post(()->{busy=false;if(!isFinishing()&&!isDestroyed()){p.dismiss();toast("Could not complete this operation. Original retained.");}});}},"scanner-processing").start();}
     void load(Uri uri){load(uri,true);}
-    File singleDraft(){return new File(getFilesDir(),"single-draft.jpg");}
-    File singleClean(){return new File(getFilesDir(),"single-clean.jpg");}
+    File singleDraft(){return new File(documentRoot(),"single-draft.jpg");}
+    File singleClean(){return new File(documentRoot(),"single-clean.jpg");}
     boolean restoreSingleResult(){if(!singleClean().isFile())return false;filtered=BitmapFactory.decodeFile(singleClean().getPath());if(filtered==null)return false;aiPage=true;showOriginal=false;showAiReview();return true;}
-    void discardSingle(){getPreferences(MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();singleDraft().delete();singleClean().delete();getSharedPreferences("single-scan-resume",MODE_PRIVATE).edit().clear().apply();home();}
+    void discardSingle(){resumePrefs().edit().putBoolean("resume-single",false).apply();singleDraft().delete();singleClean().delete();getSharedPreferences(DocumentStore.singlePrefs(documentId),MODE_PRIVATE).edit().clear().apply();home();}
     void load(Uri uri,boolean auto){work("Opening photo…",()->{Bitmap b=ScanImage.decode(this,uri);singleClean().delete();writeBitmap(b,singleDraft());return ()->{source=b;aiPage=false;showOriginal=false;if(AiScan.paired(this)&&auto)runAi();else showAiStart(AiScan.paired(this)?"Clean this selected photo with AI.":"Connect AI to clean this page.");};});}
     void pair(boolean resume){
         LinearLayout content=col();content.setPadding(dp(20),dp(8),dp(20),0);
@@ -174,7 +263,7 @@ public class MainActivity extends Activity{
         new AlertDialog.Builder(this).setTitle("Connect AI scanner").setView(content).setNegativeButton("Cancel",null).setPositiveButton("Connect",(d,k)->{
             String value=code.getText().toString().trim().toLowerCase(Locale.ROOT);
             if(!value.matches("[a-f0-9]{32}")){toast("Enter the 32-character code");return;}
-            work("Connecting…",()->{try{AiScan.pair(this,value);return ()->{if(batch().active()){showBatch();startBatch();}else if(resume&&source!=null)runAi();else home();};}catch(Exception e){return ()->{toast("Pairing failed or code expired");if(batch().active())showBatch();else if(resume)showAiStart("Connect AI to clean this page.");};}});
+            work("Connecting…",()->{try{AiScan.pair(this,value);return ()->{if(documentId!=null&&batch().active()){showBatch();startBatch();}else if(resume&&source!=null)runAi();else home();};}catch(Exception e){return ()->{toast("Pairing failed or code expired");if(documentId!=null&&batch().active())showBatch();else if(resume)showAiStart("Connect AI to clean this page.");};}});
         }).show();
     }
     void importSelected(List<Uri> selected,boolean auto){
@@ -234,7 +323,7 @@ public class MainActivity extends Activity{
     void startBatch(){
         if(busy||ScanProcessingService.snapshot().running)return;
         if(!batch().active())return;if(!AiScan.paired(this)){pair(false);return;}
-        ScanProcessingService.start(this,true);refreshScanState();
+        ScanProcessingService.start(this,true,documentId);refreshScanState();
     }
     Bitmap batchPreview(File f){BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),b);int sample=1;while(Math.max(b.outWidth,b.outHeight)/sample>3500)sample*=2;b.inJustDecodeBounds=false;b.inSampleSize=sample;return BitmapFactory.decodeFile(f.getPath(),b);}
     void showReadyPreview(BatchStore.Entry entry){
@@ -284,7 +373,7 @@ public class MainActivity extends Activity{
     }
     void runAi(){
         if(busy||ScanProcessingService.snapshot().running)return;if(restoreSingleResult())return;
-        ScanProcessingService.start(this,false);refreshScanState();
+        ScanProcessingService.start(this,false,documentId);refreshScanState();
     }
     void showSingleProgress(String message){
         screen=8;reset();header("Cleaning document",message+" You can switch apps while this runs.");
@@ -314,7 +403,7 @@ public class MainActivity extends Activity{
         LinearLayout actions=row();w(actions,button("Back",false,()->{filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}));w(actions,button("Add page",true,()->savePage()));root.addView(actions);
     }
     void changeFilter(int selected){if(selected==mode)return;work("Cleaning page…",()->{Bitmap b=ScanImage.filter(cropped,selected);return ()->{filtered=b;mode=selected;showFilter();};});}
-    void savePage(){Bitmap b=filtered,original=source;boolean keep=aiPage;work("Saving page…",()->{File d=dir("pages"),tmp=File.createTempFile("page-",".tmp",d);File f=new File(d,String.format(Locale.US,"%013d",System.currentTimeMillis())+"-"+random()+".jpg");File side=originalFor(f);try{try(FileOutputStream out=new FileOutputStream(tmp)){if(!b.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}if(keep){try(FileOutputStream out=new FileOutputStream(side)){if(!original.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}}if(!tmp.renameTo(f))throw new IOException();}catch(Exception e){tmp.delete();side.delete();throw e;}singleDraft().delete();singleClean().delete();return ()->home();});}
+    void savePage(){Bitmap b=filtered,original=source;boolean keep=aiPage;work("Saving page…",()->{File d=pageDir(),tmp=File.createTempFile("page-",".tmp",d);File f=new File(d,String.format(Locale.US,"%013d",System.currentTimeMillis())+"-"+random()+".jpg");File side=originalFor(f);try{try(FileOutputStream out=new FileOutputStream(tmp)){if(!b.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}if(keep){try(FileOutputStream out=new FileOutputStream(side)){if(!original.compress(Bitmap.CompressFormat.JPEG,97,out))throw new IOException();out.getFD().sync();}}if(!tmp.renameTo(f))throw new IOException();}catch(Exception e){tmp.delete();side.delete();throw e;}singleDraft().delete();singleClean().delete();return ()->home();});}
     void review(File f){
         screen=3;pageEditing=f;reset();header("Scanned page",originalFor(f).isFile()?"AI-generated copy. Original available for comparison.":"Save or share the cleaned image.");
         ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(batchPreview(f));preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
@@ -332,11 +421,11 @@ public class MainActivity extends Activity{
     void export(boolean pdf,File page,boolean share){export(pdf,page,share,false);}
     void export(boolean pdf,File page,boolean share,boolean compact){File[] f=pages();if(pdf&&f.length==0)return;work(pdf?"Creating PDF…":"Preparing image…",()->{
         String name="scan-"+random()+(pdf?".pdf":".jpg");File out=exchange(name);if(pdf&&compact){try(CompactScan prepared=new CompactScan()){CompactPdf.write(prepared.prepare(f,getCacheDir(),true),out);}}else if(pdf)generatePdf(f,out);else try(InputStream in=new FileInputStream(page);OutputStream stream=new FileOutputStream(out)){byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;)stream.write(b,0,n);}
-        return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"Scan "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
+        return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,safeTitle()+" "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
     });}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     @Override public void onBackPressed(){
         if(screen==9){showBatch();return;}if(busy){if(ScanProcessingService.snapshot().running){moveTaskToBack(true);}return;}
-        if(screen==7){showBatch();}else if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen!=0)home();else super.onBackPressed();
+        if(screen==7){showBatch();}else if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen==0)showDocuments();else if(screen!=10)home();else super.onBackPressed();
     }
 }

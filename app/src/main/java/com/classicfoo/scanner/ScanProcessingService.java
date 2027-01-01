@@ -14,27 +14,27 @@ public final class ScanProcessingService extends Service {
     private static final String PROGRESS="scanner_processing",READY="scanner_ready";
     private static final int WORK_ID=710,READY_ID=711;
     static final class State {
-        final long version;final boolean running,batch;final String message;final boolean ready;
-        State(long version,boolean running,boolean batch,String message,boolean ready){this.version=version;this.running=running;this.batch=batch;this.message=message;this.ready=ready;}
+        final long version;final boolean running,batch;final String message,document;final boolean ready;
+        State(long version,boolean running,boolean batch,String message,boolean ready,String document){this.version=version;this.running=running;this.batch=batch;this.message=message;this.ready=ready;this.document=document;}
     }
-    private static volatile State state=new State(0,false,false,"",false);
+    private static volatile State state=new State(0,false,false,"",false,DocumentStore.LEGACY);
     private static volatile boolean focused=false,pause=false;
     private static volatile AiScan.Control control;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private Thread worker;private PowerManager.WakeLock wake;
+    private Thread worker;private PowerManager.WakeLock wake;private String document=DocumentStore.LEGACY;
     static State snapshot(){return state;}
     static void focused(Context context,boolean visible){focused=visible;if(visible)context.getSystemService(NotificationManager.class).cancel(READY_ID);}
-    static synchronized boolean start(Context c,boolean batch){
-        if(state.running)return false;
-        pause=false;control=null;state=new State(state.version+1,true,batch,"Starting AI cleanup…",false);
+    static synchronized boolean start(Context c,boolean batch,String document){
+        if(state.running||!new DocumentStore(c.getFilesDir()).exists(document))return false;
+        pause=false;control=null;state=new State(state.version+1,true,batch,"Starting AI cleanup…",false,document);
         try{
-            Intent i=new Intent(c,ScanProcessingService.class).setAction(START).putExtra("batch",batch);
+            Intent i=new Intent(c,ScanProcessingService.class).setAction(START).putExtra("batch",batch).putExtra("document",document);
             c.startForegroundService(i);return true;
-        }catch(Exception e){state=new State(state.version+1,false,batch,"Could not start background processing. Tap to retry.",false);return false;}
+        }catch(Exception e){state=new State(state.version+1,false,batch,"Could not start background processing. Tap to retry.",false,document);return false;}
     }
-    static void pause(Context c){pause=true;c.getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();}
+    static void pause(Context c){pause=true;c.getSharedPreferences(DocumentStore.resumePrefs(state.document),MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();}
     static void cancel(Context c){
-        pause(c);c.getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();
+        pause(c);c.getSharedPreferences(DocumentStore.resumePrefs(state.document),MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();
         AiScan.Control current=control;if(current!=null)current.cancel();
     }
     static boolean isPausing(){return pause;}
@@ -48,7 +48,7 @@ public final class ScanProcessingService extends Service {
         manager.createNotificationChannel(ready);
     }
     private PendingIntent openApp(){
-        Intent i=new Intent(this,MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Intent i=new Intent(this,MainActivity.class).putExtra("document",document).setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(this,410,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     private Notification inProgress(String msg){
@@ -61,24 +61,26 @@ public final class ScanProcessingService extends Service {
     }
     private void broadcast(){sendBroadcast(new Intent(CHANGE).setPackage(getPackageName()));}
     private void progress(boolean batch,String message){
-        state=new State(state.version+1,true,batch,message,false);
+        state=new State(state.version+1,true,batch,message,false,document);
         main.post(()->{if(state.running){getSystemService(NotificationManager.class).notify(WORK_ID,inProgress(message));broadcast();}});
     }
     @Override public int onStartCommand(Intent i,int flags,int startId){
         if(i!=null&&CANCEL.equals(i.getAction())){if(state.running){cancel(this);progress(state.batch,"Cancelling scan…");}else stopSelf();return START_NOT_STICKY;}
         if(worker!=null&&worker.isAlive())return START_NOT_STICKY;
         boolean batch=i!=null&&i.getBooleanExtra("batch",false);
+        document=i!=null?i.getStringExtra("document"):null;
+        if(!new DocumentStore(getFilesDir()).exists(document)){state=new State(state.version+1,false,batch,"Document unavailable",false,state.document);broadcast();stopSelf();return START_NOT_STICKY;}
         try{startForeground(WORK_ID,inProgress("Cleaning document…"));}catch(Exception ex){
-            state=new State(state.version+1,false,batch,"Could not keep scanning in the background. Tap to retry.",false);broadcast();stopSelf();return START_NOT_STICKY;
+            state=new State(state.version+1,false,batch,"Could not keep scanning in the background. Tap to retry.",false,document);broadcast();stopSelf();return START_NOT_STICKY;
         }
         getSystemService(NotificationManager.class).cancel(READY_ID);
         try{wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Scanner:active-scan");wake.setReferenceCounted(false);wake.acquire(60L*60L*1000L);}catch(Exception ignored){}
-        getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putBoolean(batch?"resume-batch":"resume-single",true).commit();
+        getSharedPreferences(DocumentStore.resumePrefs(document),MODE_PRIVATE).edit().putBoolean(batch?"resume-batch":"resume-single",true).commit();
         worker=new Thread(()->{if(batch)runBatch();else runSingle();},"scanner-background");worker.start();
         return START_NOT_STICKY;
     }
-    private File singleDraft(){return new File(getFilesDir(),"single-draft.jpg");}
-    private BatchStore batchStore(){return new BatchStore(new File(getFilesDir(),"scan-batch"),new File(getFilesDir(),"pages"));}
+    private File singleDraft(){return new File(new DocumentStore(getFilesDir()).root(document),"single-draft.jpg");}
+    private BatchStore batchStore(){return new DocumentStore(getFilesDir()).batch(document);}
     private AiScan.Control newControl(){AiScan.Control c=new AiScan.Control();control=c;if(pause)c.cancel();return c;}
     private void runSingle(){
         String message;boolean ready=false;
@@ -126,9 +128,9 @@ public final class ScanProcessingService extends Service {
     private synchronized void releaseWake(){if(wake!=null&&wake.isHeld())wake.release();wake=null;}
     @Override public void onDestroy(){releaseWake();super.onDestroy();}
     private void finishWork(boolean batch,boolean ready,String message){
-        control=null;releaseWake();getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putBoolean(batch?"resume-batch":"resume-single",false).apply();
+        control=null;releaseWake();getSharedPreferences(DocumentStore.resumePrefs(document),MODE_PRIVATE).edit().putBoolean(batch?"resume-batch":"resume-single",false).apply();
         main.post(()->{
-            state=new State(state.version+1,false,batch,message,ready);
+            state=new State(state.version+1,false,batch,message,ready,document);
             stopForeground(STOP_FOREGROUND_REMOVE);
             if(ScanNoticePolicy.notifyOutcome(focused,pause,ready)){
                 Notification n=new Notification.Builder(this,READY).setSmallIcon(R.drawable.ic_scan_notification)
