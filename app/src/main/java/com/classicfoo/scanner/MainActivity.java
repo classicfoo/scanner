@@ -182,25 +182,138 @@ public class MainActivity extends Activity{
         }).show();
     }
     String safeTitle(){return DocumentStore.exportTitle(documents().title(documentId));}
+    String fileSize(long bytes){return bytes>=1000000?String.format(Locale.US,"%.2f MB",bytes/1000000.0):String.format(Locale.US,"%.0f KB",Math.max(1,bytes/1000.0));}
     void exportMenu(){
         File[] selected=pages();if(selected.length==0)return;
-        LinearLayout body=col();body.setPadding(dp(20),dp(8),dp(20),dp(14));
-        CheckBox compact=new CheckBox(this);compact.setText("Compact files");compact.setTextColor(INK);
-        body.addView(compact);TextView hint=text("Smaller black-and-white images and PDFs. Colour marks and original scans are retained.",13,MUTED);
-        hint.setPadding(dp(32),0,0,dp(10));body.addView(hint);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Export "+selected.length+(selected.length==1?" page":" pages")).setView(body).setNegativeButton("Cancel",null).create();
-        String[] options={"Save PDF","Save images to Gallery","Share PDF","Share images"};
-        for(int i=0;i<options.length;i++){
-            final int choice=i;Button b=button(options[i],i==0,()->{
-                boolean small=compact.isChecked();dialog.dismiss();
-                if(choice==0)export(true,null,false,small);
-                else if(choice==1)saveImages(selected,small);
-                else if(choice==2)export(true,null,true,small);
-                else shareImages(selected,small);
-            });
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.setMargins(0,dp(3),0,dp(3));body.addView(b,lp);
-        }
-        dialog.show();
+        final String title=safeTitle();final String doc=documentId;
+        work("Calculating export sizes…",()->{
+            ExportRaster raster=ExportRaster.prepare(selected,getCacheDir());
+            return ()->{if(Objects.equals(doc,documentId))showExportOptions(selected,title,raster);else raster.close();};
+        });
+    }
+    void showExportOptions(File[] selected,String title,ExportRaster raster){
+        LinearLayout body=col();body.setPadding(dp(20),dp(8),dp(20),dp(12));
+        LinearLayout type=row();body.addView(type);
+        LinearLayout choices=col();body.addView(choices);
+        TextView note=text("",13,MUTED);note.setPadding(0,dp(8),0,dp(10));body.addView(note);
+        LinearLayout actions=row();body.addView(actions);
+        final boolean[] pdf={true},transferred={false};final int[] choice={0};
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Export "+selected.length+(selected.length==1?" page":" pages")).setView(scroll).setNegativeButton("Cancel",null).create();
+        Button pdfTab=button("PDF",true,()->{}),imageTab=button("Images",false,()->{});w(type,pdfTab);w(type,imageTab);
+        final Runnable[] redraw=new Runnable[1];
+        Runnable save=()->{
+            int mode=choice[0];transferred[0]=true;dialog.dismiss();
+            if(pdf[0]&&mode==3){raster.close();createTextPdf(selected,title,false);}
+            else if(pdf[0])deliverRasterPdf(raster,mode,title,false);
+            else deliverRasterImages(raster,mode,title,false);
+        };
+        Runnable share=()->{
+            int mode=choice[0];transferred[0]=true;dialog.dismiss();
+            if(pdf[0]&&mode==3){raster.close();createTextPdf(selected,title,true);}
+            else if(pdf[0])deliverRasterPdf(raster,mode,title,true);
+            else deliverRasterImages(raster,mode,title,true);
+        };
+        Button saveButton=button("Save",true,save),shareButton=button("Share",false,share);w(actions,saveButton);w(actions,shareButton);
+        redraw[0]=()->{
+            choices.removeAllViews();String[] labels={"Colour","Grayscale","Black & white","AI Text PDF"};
+            RadioGroup radios=new RadioGroup(this);radios.setOrientation(1);
+            int count=pdf[0]?4:3;
+            for(int i=0;i<count;i++){
+                RadioButton radio=new RadioButton(this);radio.setId(View.generateViewId());radio.setTag(i);radio.setTextColor(INK);radio.setTextSize(15);
+                String size=i==3?"~"+(selected.length*10)+"–"+(selected.length*50)+" KB":fileSize(pdf[0]?raster.pdfBytes(i):raster.imageBytes(i));
+                radio.setText(labels[i]+"  ·  "+size);radio.setPadding(dp(6),dp(4),0,dp(4));radio.setMinHeight(dp(48));radios.addView(radio,new RadioGroup.LayoutParams(-1,-2));
+                if(i==choice[0])radios.check(radio.getId());
+            }
+            choices.addView(radios);
+            Runnable updateHint=()->{
+                note.setText(choice[0]==3?"Estimate only until AI transcription is ready. Text may be misread; signatures and graphics may be missing. Uses your selected source pages online.":choice[0]==2?"Actual size. Pure black and white may lose faint marks. Your saved scans are unchanged.":choice[0]==1?"Actual size. Colour is removed, but shades of gray are retained.":"Actual size. Original scan colours and resolution retained.");
+                saveButton.setText(choice[0]==3?"Generate & save":"Save");shareButton.setText(choice[0]==3?"Generate & share":"Share");
+                saveButton.setEnabled(choice[0]!=3||AiScan.paired(this));shareButton.setEnabled(saveButton.isEnabled());
+                if(choice[0]==3&&!AiScan.paired(this))note.append("\nConnect AI in Settings first.");
+            };
+            radios.setOnCheckedChangeListener((g,id)->{View v=g.findViewById(id);if(v!=null){choice[0]=(Integer)v.getTag();updateHint.run();}});
+            updateHint.run();pdfTab.setAlpha(pdf[0]?1f:.55f);imageTab.setAlpha(pdf[0]?.55f:1f);
+        };
+        pdfTab.setOnClickListener(v->{if(!pdf[0]){pdf[0]=true;choice[0]=0;redraw[0].run();}});
+        imageTab.setOnClickListener(v->{if(pdf[0]){pdf[0]=false;choice[0]=0;redraw[0].run();}});
+        redraw[0].run();
+        dialog.setOnDismissListener(d->{if(!transferred[0])raster.close();});dialog.show();
+    }
+    void deliverRasterPdf(ExportRaster raster,int mode,String title,boolean share){
+        work("Preparing PDF…",()->{
+            try(ExportRaster close=raster){
+                String name="scan-"+random()+".pdf";File f=exchange(name);
+                BatchStore.copy(raster.pdfs[mode],f);ScanProvider.setDisplayName(f,title+".pdf");
+                return ()->offerPdf(name,title+".pdf",share);
+            }
+        });
+    }
+    void offerPdf(String name,String displayName,boolean share){
+        exportName=name;Uri uri=ScanProvider.uri(name);
+        if(share){Intent i=new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share PDF"));}
+        else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,displayName);startActivityForResult(i,EXPORT);}
+    }
+    String extension(File f){return f.getName().endsWith(".png")?".png":".jpg";}
+    String imageMime(File f){return extension(f).equals(".png")?"image/png":"image/jpeg";}
+    String imageName(String title,int index,File f){return String.format(Locale.US,"%s-%03d%s",title,index+1,extension(f));}
+    void deliverRasterImages(ExportRaster raster,int mode,String title,boolean share){
+        work(share?"Preparing images…":"Saving images…",()->{
+            try(ExportRaster close=raster){
+                File[] files=raster.images[mode];
+                if(share){
+                    ArrayList<Uri> uris=new ArrayList<>();ArrayList<File> copies=new ArrayList<>();String prefix="scan-"+random();
+                    try{
+                        for(int i=0;i<files.length;i++){
+                            String name=imageName(prefix,i,files[i]);File f=exchange(name);copies.add(f);BatchStore.copy(files[i],f);
+                            ScanProvider.setDisplayName(f,imageName(title,i,files[i]));uris.add(ScanProvider.uri(name));
+                        }
+                    }catch(Exception e){for(File f:copies){f.delete();new File(f.getParentFile(),f.getName()+".display-name").delete();}throw e;}
+                    return ()->{Intent intent=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/*");intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
+                        ClipData clip=ClipData.newRawUri("Scanned pages",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));
+                        intent.setClipData(clip);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(intent,"Share images"));};
+                }
+                ArrayList<Uri> staged=new ArrayList<>();ContentResolver resolver=getContentResolver();long now=System.currentTimeMillis();
+                try{
+                    for(int i=0;i<files.length;i++){
+                        ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,imageName(title,i,files[i]));
+                        v.put(MediaStore.Images.Media.MIME_TYPE,imageMime(files[i]));v.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Scanner");
+                        v.put(MediaStore.Images.Media.IS_PENDING,1);v.put(MediaStore.Images.Media.DATE_TAKEN,now-i*1000L);
+                        Uri uri=resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);if(uri==null)throw new IOException("Cannot create image");staged.add(uri);
+                        try(InputStream in=new FileInputStream(files[i]);OutputStream out=resolver.openOutputStream(uri,"w")){if(out==null)throw new IOException();byte[] buffer=new byte[32768];for(int n;(n=in.read(buffer))!=-1;)out.write(buffer,0,n);}
+                    }
+                    for(Uri uri:staged){ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.IS_PENDING,0);if(resolver.update(uri,v,null,null)!=1)throw new IOException();}
+                }catch(Exception e){for(Uri uri:staged)try{resolver.delete(uri,null,null);}catch(Exception ignored){}throw e;}
+                return ()->toast(files.length+" image"+(files.length==1?"":"s")+" saved to Gallery");
+            }
+        });
+    }
+    void createTextPdf(File[] selected,String title,boolean preferShare){
+        if(busy||!AiScan.paired(this))return;
+        busy=true;AiScan.Control control=new AiScan.Control();
+        ProgressDialog progress=new ProgressDialog(this);progress.setMessage("Transcribing page 1 of "+selected.length+"…");progress.setIndeterminate(true);progress.setCancelable(false);
+        progress.setButton(DialogInterface.BUTTON_NEGATIVE,"Cancel",(DialogInterface.OnClickListener)null);progress.show();
+        progress.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v->{control.cancel();progress.setMessage("Cancelling…");v.setEnabled(false);});
+        new Thread(()->{
+            String name="scan-"+random()+".pdf";File output=exchange(name);
+            try{
+                ArrayList<org.json.JSONObject> layouts=new ArrayList<>();
+                for(int i=0;i<selected.length;i++){
+                    if(control.cancelled)throw new AiScan.Cancelled(true);
+                    final int page=i+1;ui.post(()->{if(!isDestroyed()&&!control.cancelled)progress.setMessage("Transcribing page "+page+" of "+selected.length+"…");});
+                    File original=originalFor(selected[i]);layouts.add(AiScan.transcribe(this,original.isFile()?original:selected[i],control));
+                }
+                if(control.cancelled)throw new AiScan.Cancelled(true);
+                TextPdf.write(layouts,output);String label=title+" - AI transcription.pdf";ScanProvider.setDisplayName(output,label);
+                ui.post(()->{busy=false;if(isFinishing()||isDestroyed()){output.delete();return;}progress.dismiss();if(control.cancelled){output.delete();toast("Transcription cancelled. Scans retained.");return;}
+                    LinearLayout box=col();box.setPadding(dp(20),dp(8),dp(20),dp(14));box.addView(text("Actual size: "+fileSize(output.length())+" · "+selected.length+" source pages",16,INK));
+                    TextView disclaimer=text("AI transcription may contain errors or omit non-text elements. Compare with your original scan before use. Not an official copy.",14,MUTED);disclaimer.setPadding(0,dp(10),0,dp(10));box.addView(disclaimer);
+                    AlertDialog ready=new AlertDialog.Builder(this).setTitle("AI Text PDF ready").setView(box).setNegativeButton("Cancel",null).create();
+                    box.addView(button("Preview PDF",false,()->{try{Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(ScanProvider.uri(name),"application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(view);}catch(Exception e){toast("No PDF viewer available");}}));
+                    LinearLayout buttons=row();w(buttons,button("Save",!preferShare,()->{ready.dismiss();offerPdf(name,label,false);}));w(buttons,button("Share",preferShare,()->{ready.dismiss();offerPdf(name,label,true);}));box.addView(buttons);ready.show();
+                });
+            }catch(Exception e){output.delete();ui.post(()->{busy=false;if(!isFinishing()&&!isDestroyed()){progress.dismiss();toast(control.cancelled?"Transcription cancelled. Scans retained.":"Could not generate text PDF. Scans retained.");}});}
+        },"scanner-text-export").start();
     }
     void saveImages(File[] selected){saveImages(selected,false);}
     void saveImages(File[] selected,boolean compact){

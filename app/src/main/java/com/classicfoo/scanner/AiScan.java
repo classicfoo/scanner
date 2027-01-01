@@ -76,6 +76,39 @@ final class AiScan {
         }
         throw new IOException("AI cleanup timed out");
     }
+    static JSONObject transcribe(Context c,File source,Control control)throws Exception{
+        String token=Credentials.get(c);if(token.isEmpty())throw new SecurityException("Pair scanner first");
+        checkCancel(c,control,"");
+        byte[] data=java.nio.file.Files.readAllBytes(source.toPath());
+        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,bounds);
+        if(bounds.outWidth<32||bounds.outHeight<32)throw new IOException("Invalid source");
+        if(Math.max(bounds.outWidth,bounds.outHeight)>3500||data.length>12*1024*1024){
+            Bitmap b=BitmapFactory.decodeByteArray(data,0,data.length);if(b==null)throw new IOException("Invalid source");
+            try{float scale=Math.min(1f,3500f/Math.max(b.getWidth(),b.getHeight()));Bitmap scaled=Bitmap.createScaledBitmap(b,Math.round(b.getWidth()*scale),Math.round(b.getHeight()*scale),true);
+                try{ByteArrayOutputStream image=new ByteArrayOutputStream();if(!scaled.compress(Bitmap.CompressFormat.JPEG,90,image))throw new IOException();data=image.toByteArray();}finally{if(scaled!=b)scaled.recycle();}
+            }finally{b.recycle();}
+        }
+        if(data.length>12*1024*1024)throw new IOException("Image too large");
+        checkCancel(c,control,"");
+        String id=json(exchange("POST","/v1/transcribe",token,data,"image/jpeg",4096)).getString("id");
+        if(!id.matches("[a-f0-9]{32}"))throw new IOException("Invalid job");
+        String path="/v1/jobs/"+id;long until=android.os.SystemClock.elapsedRealtime()+210000;
+        while(android.os.SystemClock.elapsedRealtime()<until){
+            checkCancel(c,control,id);Thread.sleep(1500);checkCancel(c,control,id);
+            try{
+                JSONObject status=json(exchange("GET",path,token,null,null,4096));String state=status.getString("status");
+                if("cancelled".equals(state))throw new Cancelled(true);
+                if("failed".equals(state))throw new JobUnavailable("AI transcription failed");
+                if("ready".equals(state)){
+                    JSONObject result=json(exchange("GET",path+"/result",token,null,null,200000));
+                    checkCancel(c,control,id);ack(c,id);return result;
+                }
+                if(!"processing".equals(state)&&!"cancelling".equals(state))throw new JobUnavailable("Unknown status");
+            }catch(JobUnavailable|Cancelled|SecurityException e){throw e;}
+            catch(IOException ignored){}
+        }
+        throw new IOException("Transcription timed out");
+    }
     static void ack(Context c,String id){
         if(!id.matches("[a-f0-9]{32}"))return;
         try{exchange("DELETE","/v1/jobs/"+id,Credentials.get(c),null,null,4096);}catch(Exception ignored){}

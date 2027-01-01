@@ -6,7 +6,7 @@ class ScannerTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         a.DATA=Path(self.temp.name)
-        a.JOBS.clear();a.RATE.clear()
+        a.JOBS.clear();a.RATE.clear();a.TEXT_RATE.clear()
     def tearDown(self):self.temp.cleanup()
     def test_pair_and_auth(self):
         code=a.new_pair()['code'];self.assertIsNone(a.pair('0'*32))
@@ -31,6 +31,24 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(a.title_from_events('not json'), '')
         self.assertEqual(a.title_from_events(event('a'*81)), '')
         self.assertEqual(a.title_from_events(event('交通文件')), '交通文件')
+    def test_text(self):
+        sample={'lines':[{'text':'Example document','x':.1,'y':.1,'w':.8,'h':.03}]}
+        def event(value):
+            return json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(value)}})
+        self.assertEqual(json.loads(a.text_from_events(event(sample))),sample)
+        for bad in [{'lines':[]},{'lines':[{'text':'bad','x':-1,'y':.1,'w':.8,'h':.1}]}]:
+            with self.assertRaises(ValueError):a.text_from_events(event(bad))
+        old=a.transcribe;a.transcribe=lambda raw,jid:a.text_from_events(event(sample))
+        try:
+            jid=a.start('owner',b'example','text')
+            for _ in range(100):
+                if a.JOBS[jid]['status']!='processing':break
+                time.sleep(.01)
+            self.assertEqual(a.JOBS[jid]['status'],'ready')
+            self.assertEqual(json.loads(a.JOBS[jid]['result']),sample)
+            self.assertEqual(len(a.RATE),0);self.assertEqual(len(a.TEXT_RATE),1)
+            self.assertEqual(a.start('owner',b'example','text'),jid)
+        finally:a.transcribe=old
     def test_job(self):
         old=a.render;a.render=lambda raw,jid:(b'fake-result','Utility Bill')
         try:
