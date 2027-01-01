@@ -91,20 +91,31 @@ public class MainActivity extends Activity{
     }
     void exportMenu(){
         File[] selected=pages();if(selected.length==0)return;
+        LinearLayout body=col();body.setPadding(dp(20),dp(8),dp(20),dp(14));
+        CheckBox compact=new CheckBox(this);compact.setText("Compact files");compact.setTextColor(INK);
+        body.addView(compact);TextView hint=text("Smaller black-and-white images and PDFs. Colour marks and original scans are retained.",13,MUTED);
+        hint.setPadding(dp(32),0,0,dp(10));body.addView(hint);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Export "+selected.length+(selected.length==1?" page":" pages")).setView(body).setNegativeButton("Cancel",null).create();
         String[] options={"Save PDF","Save images to Gallery","Share PDF","Share images"};
-        new AlertDialog.Builder(this).setTitle("Export "+selected.length+(selected.length==1?" page":" pages")).setItems(options,(d,i)->{
-            if(i==0)export(true,null,false);
-            else if(i==1)saveImages(selected);
-            else if(i==2)export(true,null,true);
-            else shareImages(selected);
-        }).show();
+        for(int i=0;i<options.length;i++){
+            final int choice=i;Button b=button(options[i],i==0,()->{
+                boolean small=compact.isChecked();dialog.dismiss();
+                if(choice==0)export(true,null,false,small);
+                else if(choice==1)saveImages(selected,small);
+                else if(choice==2)export(true,null,true,small);
+                else shareImages(selected,small);
+            });
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.setMargins(0,dp(3),0,dp(3));body.addView(b,lp);
+        }
+        dialog.show();
     }
-    void saveImages(File[] selected){
+    void saveImages(File[] selected){saveImages(selected,false);}
+    void saveImages(File[] selected,boolean compact){
         if(selected.length==0)return;
         work("Saving images…",()->{
             ContentResolver resolver=getContentResolver();long now=System.currentTimeMillis();
             String prefix="Scan-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date(now))+"-"+random().substring(0,8);
-            int count=ImageExport.save(selected,prefix,new ImageExport.Destination<Uri>(){
+            int count;try(CompactScan prepared=new CompactScan()){count=ImageExport.save(prepared.prepare(selected,getCacheDir(),compact),prefix,new ImageExport.Destination<Uri>(){
                 @Override public Uri create(String name,int index)throws IOException{
                     ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,name);
                     v.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");v.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Scanner");
@@ -114,17 +125,18 @@ public class MainActivity extends Activity{
                 @Override public OutputStream open(Uri uri)throws IOException{return resolver.openOutputStream(uri,"w");}
                 @Override public void publish(Uri uri)throws IOException{ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.IS_PENDING,0);if(resolver.update(uri,v,null,null)!=1)throw new IOException("Cannot publish image");}
                 @Override public void rollback(Uri uri){resolver.delete(uri,null,null);}
-            });
+            });}
             return ()->toast(count+(count==1?" image saved":" images saved")+" to Gallery · Scanner");
         });
     }
-    void shareImages(File[] selected){
+    void shareImages(File[] selected,boolean compact){
         if(selected.length==0)return;
         work("Preparing images…",()->{
             ArrayList<Uri> uris=new ArrayList<>();ArrayList<File> copies=new ArrayList<>();String prefix="scan-"+random();
-            try{
-                for(int i=0;i<selected.length;i++){
-                    String name=ImageExport.name(prefix,i);File f=exchange(name);copies.add(f);BatchStore.copy(selected[i],f);uris.add(ScanProvider.uri(name));
+            try(CompactScan prepared=new CompactScan()){
+                File[] exports=prepared.prepare(selected,getCacheDir(),compact);
+                for(int i=0;i<exports.length;i++){
+                    String name=ImageExport.name(prefix,i);File f=exchange(name);copies.add(f);BatchStore.copy(exports[i],f);uris.add(ScanProvider.uri(name));
                 }
             }catch(Exception e){for(File f:copies)f.delete();throw e;}
             return ()->{
@@ -317,8 +329,9 @@ public class MainActivity extends Activity{
             try(OutputStream out=new FileOutputStream(output)){doc.writeTo(out);}
         }finally{doc.close();}return output;
     }
-    void export(boolean pdf,File page,boolean share){File[] f=pages();if(pdf&&f.length==0)return;work(pdf?"Creating PDF…":"Preparing image…",()->{
-        String name="scan-"+random()+(pdf?".pdf":".jpg");File out=exchange(name);if(pdf)generatePdf(f,out);else try(InputStream in=new FileInputStream(page);OutputStream stream=new FileOutputStream(out)){byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;)stream.write(b,0,n);}
+    void export(boolean pdf,File page,boolean share){export(pdf,page,share,false);}
+    void export(boolean pdf,File page,boolean share,boolean compact){File[] f=pages();if(pdf&&f.length==0)return;work(pdf?"Creating PDF…":"Preparing image…",()->{
+        String name="scan-"+random()+(pdf?".pdf":".jpg");File out=exchange(name);if(pdf&&compact){try(CompactScan prepared=new CompactScan()){CompactPdf.write(prepared.prepare(f,getCacheDir(),true),out);}}else if(pdf)generatePdf(f,out);else try(InputStream in=new FileInputStream(page);OutputStream stream=new FileOutputStream(out)){byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;)stream.write(b,0,n);}
         return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"Scan "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
     });}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}

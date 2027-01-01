@@ -44,7 +44,7 @@ jobs:
       - name: Verify scanner geometry
         run: |
           mkdir -p /tmp/scanner-tests
-          javac -d /tmp/scanner-tests app/src/main/java/com/classicfoo/scanner/ScanMath.java app/src/main/java/com/classicfoo/scanner/EdgeDetector.java app/src/main/java/com/classicfoo/scanner/ShadowCleaner.java app/src/main/java/com/classicfoo/scanner/BatchStore.java app/src/main/java/com/classicfoo/scanner/ImageExport.java app/src/main/java/com/classicfoo/scanner/SelectionOrder.java app/src/main/java/com/classicfoo/scanner/ScanNoticePolicy.java app/src/main/java/com/classicfoo/scanner/ZoomGeometry.java tests/*.java
+          javac -d /tmp/scanner-tests app/src/main/java/com/classicfoo/scanner/ScanMath.java app/src/main/java/com/classicfoo/scanner/EdgeDetector.java app/src/main/java/com/classicfoo/scanner/ShadowCleaner.java app/src/main/java/com/classicfoo/scanner/BatchStore.java app/src/main/java/com/classicfoo/scanner/ImageExport.java app/src/main/java/com/classicfoo/scanner/SelectionOrder.java app/src/main/java/com/classicfoo/scanner/ScanNoticePolicy.java app/src/main/java/com/classicfoo/scanner/ZoomGeometry.java app/src/main/java/com/classicfoo/scanner/CompactMath.java app/src/main/java/com/classicfoo/scanner/CompactPdf.java tests/*.java
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ScanMathTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.EdgeDetectorTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ShadowCleanerTest
@@ -53,6 +53,7 @@ jobs:
           java -cp /tmp/scanner-tests com.classicfoo.scanner.SelectionOrderTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ScanNoticePolicyTest
           java -cp /tmp/scanner-tests com.classicfoo.scanner.ZoomGeometryTest
+          java -Djava.awt.headless=true -cp /tmp/scanner-tests com.classicfoo.scanner.CompactPdfTest
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
