@@ -28,7 +28,7 @@ public class PhotoPickerActivity extends Activity {
     GridView grid;TextView hint;Button importButton;BaseAdapter adapter;
     int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     GradientDrawable bg(int fill,int border,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);if(border!=0)d.setStroke(dp(1),border);d.setCornerRadius(dp(radius));return d;}
-    Button button(String label,boolean primary){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextColor(primary?Color.WHITE:0xff202020);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(primary?0x33ffffff:0x18000000),bg(primary?0xff202020:Color.WHITE,primary?0:0xffdddddd,8),null));return b;}
+    Button button(String label,boolean primary){return PillControls.button(this,label,primary);}
     boolean allowed(){
         if(Build.VERSION.SDK_INT>=33){return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)==PackageManager.PERMISSION_GRANTED||(Build.VERSION.SDK_INT>=34&&checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)==PackageManager.PERMISSION_GRANTED);}
         return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;

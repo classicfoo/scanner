@@ -17,7 +17,7 @@ public class MainActivity extends Activity{
     LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);return l;}
     LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(0);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     GradientDrawable bg(int color,int stroke,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));if(stroke!=0)g.setStroke(dp(1),stroke);return g;}
-    Button button(String label,boolean primary,Runnable action){Button b=new Button(this);b.setAllCaps(false);b.setText(label);b.setTextSize(14);b.setTextColor(primary?Color.WHITE:INK);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(primary?0x33ffffff:0x18000000),bg(primary?INK:Color.WHITE,primary?0:LINE,8),null));b.setMinHeight(dp(48));b.setPadding(dp(8),dp(6),dp(8),dp(6));b.setOnClickListener(v->{if(!busy)action.run();});return b;}
+    Button button(String label,boolean primary,Runnable action){Button b=PillControls.button(this,label,primary);b.setOnClickListener(v->{if(!busy)action.run();});return b;}
     ImageButton icon(int resource,String desc,Runnable action){ImageButton b=new ImageButton(this);b.setImageResource(resource);b.setContentDescription(desc);b.setScaleType(ImageView.ScaleType.CENTER);b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x18000000),null,bg(Color.WHITE,0,24)));b.setPadding(dp(10),dp(10),dp(10),dp(10));b.setOnClickListener(v->{if(!busy)action.run();});return b;}
     void w(LinearLayout row,View b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);}
     void reset(){root=col();root.setBackgroundColor(Color.WHITE);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16),dp(10)+i.getSystemWindowInsetTop(),dp(16),dp(12)+i.getSystemWindowInsetBottom());return i;});setContentView(root);}
@@ -292,7 +292,9 @@ public class MainActivity extends Activity{
         BatchStore store=batch();store.finishIfDone();if(!store.active()){home();return;}
         screen=6;source=null;filtered=null;image=null;reset();
         int total=store.entries().length;
-        header("Batch scan",(total-store.pending())+" of "+total+" processed");
+        int processed=total-store.pending();
+        header("Batch scan",processed+" of "+total+" processed");
+        root.addView(PillControls.progress(this,processed,total),PillControls.progressLayout(this));
         batchStatus=text(batchMessage.isEmpty()?"AI cleans one page at a time, in selection order.":batchMessage,14,MUTED);
         batchStatus.setPadding(0,0,0,dp(12));root.addView(batchStatus);
         ScrollView sc=new ScrollView(this);LinearLayout list=col();sc.addView(list);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
@@ -379,7 +381,7 @@ public class MainActivity extends Activity{
         screen=8;reset();header("Cleaning document",message+" You can switch apps while this runs.");
         if(source==null&&singleDraft().isFile())source=BitmapFactory.decodeFile(singleDraft().getPath());
         ZoomPhotoView preview=new ZoomPhotoView(this);preview.setImageBitmap(source);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
-        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);root.addView(progress,new LinearLayout.LayoutParams(-1,dp(6)));
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(INK));root.addView(progress,PillControls.progressLayout(this));
         Button cancel=button("Cancel",false,()->{});cancel.setOnClickListener(v->{ScanProcessingService.cancel(this);cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));
     }
     void showAiReview(){
