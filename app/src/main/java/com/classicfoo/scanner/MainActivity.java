@@ -90,7 +90,7 @@ public class MainActivity extends Activity{
         ArrayList<String> labels=new ArrayList<>();labels.add("New document");
         for(String id:choices)labels.add(documents().title(id));
         new AlertDialog.Builder(this).setTitle("Import into").setItems(labels.toArray(new String[0]),(d,i)->{
-            if(i==0)nameDocument(null,()->importShared(intent));
+            if(i==0)newDocument(()->importShared(intent));
             else if(selectDocument(choices.get(i-1))){home();importShared(intent);}
         }).setNegativeButton("Cancel",null).show();
     }
@@ -134,7 +134,11 @@ public class MainActivity extends Activity{
             ImageButton actions=icon(R.drawable.ic_more,"Rename "+documents().title(id),()->nameDocument(id,null));item.addView(actions,new LinearLayout.LayoutParams(dp(48),dp(48)));
             list.addView(item);View line=new View(this);line.setBackgroundColor(LINE);list.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
         }
-        root.addView(button("New document",true,()->nameDocument(null,null)),new LinearLayout.LayoutParams(-1,dp(48)));
+        root.addView(button("New document",true,()->newDocument(null)),new LinearLayout.LayoutParams(-1,dp(48)));
+    }
+    void newDocument(Runnable after){
+        try{String created=documents().createAuto();selectDocument(created);home();if(after!=null)after.run();}
+        catch(IOException e){toast("Could not create document");}
     }
     void nameDocument(String id,Runnable after){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Document name");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
@@ -177,7 +181,7 @@ public class MainActivity extends Activity{
             else new AlertDialog.Builder(this).setTitle("AI scanning").setMessage("Selected photos are sent to your VPS and OpenAI for image editing. AI can change details. Check the result against the original before using it.").setPositiveButton("OK",null).show();
         }).show();
     }
-    String safeTitle(){String title=documents().title(documentId).replace('\\','_').replaceAll("[\\/:*?\"<>|\\p{Cntrl}]","_").trim();return title.isEmpty()?"Scan":title;}
+    String safeTitle(){return DocumentStore.exportTitle(documents().title(documentId));}
     void exportMenu(){
         File[] selected=pages();if(selected.length==0)return;
         LinearLayout body=col();body.setPadding(dp(20),dp(8),dp(20),dp(14));
@@ -203,7 +207,7 @@ public class MainActivity extends Activity{
         if(selected.length==0)return;
         work("Saving images…",()->{
             ContentResolver resolver=getContentResolver();long now=System.currentTimeMillis();
-            String prefix=safeTitle()+"-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date(now))+"-"+random().substring(0,8);
+            String prefix=safeTitle();
             int count;try(CompactScan prepared=new CompactScan()){count=ImageExport.save(prepared.prepare(selected,getCacheDir(),compact),prefix,new ImageExport.Destination<Uri>(){
                 @Override public Uri create(String name,int index)throws IOException{
                     ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,name);
@@ -225,9 +229,9 @@ public class MainActivity extends Activity{
             try(CompactScan prepared=new CompactScan()){
                 File[] exports=prepared.prepare(selected,getCacheDir(),compact);
                 for(int i=0;i<exports.length;i++){
-                    String name=ImageExport.name(prefix,i);File f=exchange(name);copies.add(f);BatchStore.copy(exports[i],f);uris.add(ScanProvider.uri(name));
+                    String name=ImageExport.name(prefix,i);File f=exchange(name);copies.add(f);BatchStore.copy(exports[i],f);ScanProvider.setDisplayName(f,ImageExport.name(safeTitle(),i));uris.add(ScanProvider.uri(name));
                 }
-            }catch(Exception e){for(File f:copies)f.delete();throw e;}
+            }catch(Exception e){for(File f:copies){f.delete();new File(f.getParentFile(),f.getName()+".display-name").delete();}throw e;}
             return ()->{
                 Intent intent=new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg");intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
                 ClipData clip=ClipData.newRawUri("Scanned pages",uris.get(0));for(int i=1;i<uris.size();i++)clip.addItem(new ClipData.Item(uris.get(i)));
@@ -293,7 +297,7 @@ public class MainActivity extends Activity{
         screen=6;source=null;filtered=null;image=null;reset();
         int total=store.entries().length;
         int processed=total-store.pending();
-        header("Batch scan",processed+" of "+total+" processed");
+        header(documents().title(documentId),processed+" of "+total+" processed");
         root.addView(PillControls.progress(this,processed,total),PillControls.progressLayout(this));
         batchStatus=text(batchMessage.isEmpty()?"AI cleans one page at a time, in selection order.":batchMessage,14,MUTED);
         batchStatus.setPadding(0,0,0,dp(12));root.addView(batchStatus);
@@ -423,7 +427,8 @@ public class MainActivity extends Activity{
     void export(boolean pdf,File page,boolean share){export(pdf,page,share,false);}
     void export(boolean pdf,File page,boolean share,boolean compact){File[] f=pages();if(pdf&&f.length==0)return;work(pdf?"Creating PDF…":"Preparing image…",()->{
         String name="scan-"+random()+(pdf?".pdf":".jpg");File out=exchange(name);if(pdf&&compact){try(CompactScan prepared=new CompactScan()){CompactPdf.write(prepared.prepare(f,getCacheDir(),true),out);}}else if(pdf)generatePdf(f,out);else try(InputStream in=new FileInputStream(page);OutputStream stream=new FileOutputStream(out)){byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;)stream.write(b,0,n);}
-        return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,safeTitle()+" "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
+        String displayName=pdf?safeTitle()+".pdf":ImageExport.name(safeTitle(),Math.max(0,Arrays.asList(f).indexOf(page)));ScanProvider.setDisplayName(out,displayName);
+        return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,displayName);startActivityForResult(i,EXPORT);}};
     });}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     @Override public void onBackPressed(){

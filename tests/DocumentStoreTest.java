@@ -32,6 +32,15 @@ public class DocumentStoreTest {
             check(DocumentStore.resumePrefs(DocumentStore.LEGACY).equals("MainActivity")&&DocumentStore.singlePrefs(DocumentStore.LEGACY).equals("single-scan-resume"),"Old resume state still discoverable");
             store.rename(first,"Travel documents 2027");check(new DocumentStore(root).title(first).equals("Travel documents 2027"),"Rename persists");
             check(!store.exists("../pages"),"Reject invalid IDs");
+            String auto=store.createAuto();
+            check(store.title(auto).equals("Untitled document"),"Fallback before AI");
+            check(store.autoName(auto,"Utility bill"),"New document receives title");
+            check(!store.autoName(auto,"Second page")&&store.title(auto).equals("Utility bill"),"Later pages cannot rename");
+            String manual=store.createAuto();store.rename(manual,"My title");
+            check(!store.autoName(manual,"AI title"),"Manual title never overwritten");
+            check(!store.autoName(DocumentStore.LEGACY,"AI title"),"Legacy title never changed");
+            check(DocumentStore.exportTitle("A/B: test").equals("A_B_ test"),"Export title safe");
+            check(DocumentStore.exportTitle("...").equals("Scan"),"Avoid dot-only filename");
             System.out.println("Document creation, in-place legacy migration, isolated drafts and batch commit/export, durable rename and resume keys passed");
         }finally{BatchStore.remove(root);}
     }

@@ -25,17 +25,39 @@ final class DocumentStore {
         try{String value=new String(Files.readAllBytes(titles(id).toPath()),StandardCharsets.UTF_8).trim();if(!value.isEmpty())return value;}catch(IOException ignored){}
         return LEGACY.equals(id)?"Existing scans":"Untitled document";
     }
-    String create(String title)throws IOException {
+    String createAuto()throws IOException {
         if(!documents.isDirectory()&&!documents.mkdirs())throw new IOException("Cannot create document folder");
         String id=UUID.randomUUID().toString().replace("-","");File root=root(id);
         if(!root.mkdir())throw new IOException("Cannot create document");
-        try{rename(id,title);}catch(IOException e){root.delete();throw e;}return id;
+        return id;
+    }
+    String create(String title)throws IOException {
+        String id=createAuto();
+        try{rename(id,title);}catch(IOException e){root(id).delete();throw e;}return id;
     }
     void rename(String id,String title)throws IOException {
-        String normalized=title.trim();
-        if(normalized.isEmpty()||normalized.length()>100)throw new IOException("Invalid title");
-        if(!root(id).isDirectory())throw new IOException("Document missing");
-        BatchStore.atomic(titles(id),normalized.getBytes(StandardCharsets.UTF_8));
+        synchronized(DocumentStore.class){
+            String normalized=title.trim();
+            if(normalized.isEmpty()||normalized.length()>100)throw new IOException("Invalid title");
+            if(!root(id).isDirectory())throw new IOException("Document missing");
+            BatchStore.atomic(titles(id),normalized.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+    boolean autoName(String id,String suggestion)throws IOException {
+        synchronized(DocumentStore.class){
+            if(!validId(id)||LEGACY.equals(id)||!exists(id)||titles(id).exists())return false;
+            if(suggestion==null)return false;
+            String clean=suggestion.trim();
+            if(clean.isEmpty()||clean.length()>80||clean.chars().anyMatch(Character::isISOControl)||!clean.chars().anyMatch(Character::isLetter))return false;
+            rename(id,clean);return true;
+        }
+    }
+    static String exportTitle(String title){
+        String clean=title.replace('\\','_').replaceAll("[\\/:*?\"<>|\\p{Cntrl}]","_").trim();
+        clean=clean.replaceAll("^[.]+|[. ]+$","");
+        if(clean.isEmpty())return "Scan";
+        while(clean.getBytes(StandardCharsets.UTF_8).length>180)clean=clean.substring(0,clean.offsetByCodePoints(clean.length(),-1));
+        return clean;
     }
     String[] ids(){
         ArrayList<String> all=new ArrayList<>();if(hasLegacy())all.add(LEGACY);

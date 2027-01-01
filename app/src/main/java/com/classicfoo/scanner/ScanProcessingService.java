@@ -111,6 +111,7 @@ public final class ScanProcessingService extends Service {
                 Bitmap cleaned;
                 try{cleaned=AiScan.await(this,id,c);}catch(AiScan.Cancelled e){if(e.confirmed)BatchStore.retry(entry);throw e;}
                 try{writeBitmap(cleaned,entry.clean());}finally{cleaned.recycle();}
+                try{new DocumentStore(getFilesDir()).autoName(document,c.suggestedTitle);}catch(IOException ignored){}
                 AiScan.ack(this,id);
             }
             if(pause)message="Batch paused. Completed pages are ready.";

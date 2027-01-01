@@ -12,7 +12,7 @@ final class AiScan {
     static boolean paired(Context c){return !Credentials.get(c).isEmpty();}
     static final class JobUnavailable extends IOException {JobUnavailable(String message){super(message);}}
     static final class Busy extends IOException {Busy(){super("AI is busy");}}
-    static final class Control {volatile boolean cancelled;void cancel(){cancelled=true;}}
+    static final class Control {volatile boolean cancelled;String suggestedTitle="";void cancel(){cancelled=true;}}
     static final class Cancelled extends IOException {final boolean confirmed;Cancelled(boolean confirmed){super("Cancelled");this.confirmed=confirmed;}}
     static void checkCancel(Context c,Control control,String id)throws Cancelled {
         if(control==null||!control.cancelled)return;
@@ -59,7 +59,7 @@ final class AiScan {
         while(android.os.SystemClock.elapsedRealtime()<until){
             checkCancel(c,control,id);Thread.sleep(1500);checkCancel(c,control,id);
             try{
-                String state=json(exchange("GET",path,token,null,null,4096)).getString("status");
+                JSONObject status=json(exchange("GET",path,token,null,null,4096));String state=status.getString("status");
                 if("cancelled".equals(state))throw new Cancelled(true);if("failed".equals(state))throw new JobUnavailable("AI cleanup failed");
                 if("ready".equals(state)){
                     byte[] data=exchange("GET",path+"/result",token,null,null,MAX);
@@ -67,6 +67,7 @@ final class AiScan {
                     if(bounds.outWidth<32||bounds.outHeight<32||Math.max(bounds.outWidth,bounds.outHeight)>4096)throw new JobUnavailable("Invalid scan");
                     Bitmap result=BitmapFactory.decodeByteArray(data,0,data.length);if(result==null)throw new JobUnavailable("Invalid scan");
                     if(control!=null&&control.cancelled){result.recycle();checkCancel(c,control,id);}
+                    if(control!=null)control.suggestedTitle=status.optString("title","");
                     return result;
                 }
                 if(!"processing".equals(state)&&!"cancelling".equals(state))throw new JobUnavailable("Unknown status");
@@ -95,6 +96,7 @@ final class AiScan {
         }
         try{Bitmap result=await(c,id,control);
             if(output!=null){File tmp=File.createTempFile("clean-",".tmp",output.getParentFile());try{try(FileOutputStream o=new FileOutputStream(tmp)){if(!result.compress(Bitmap.CompressFormat.JPEG,97,o))throw new IOException("Cannot save scan");o.getFD().sync();}if(!tmp.renameTo(output))throw new IOException("Cannot save scan");}finally{tmp.delete();}}
+            if(output!=null&&control!=null){try{DocumentStore store=new DocumentStore(c.getFilesDir());store.autoName(DocumentStore.idForRoot(c.getFilesDir(),output.getParentFile()),control.suggestedTitle);}catch(IOException ignored){}}
             ack(c,id);p.edit().clear().apply();return result;}
         catch(Cancelled e){if(e.confirmed)p.edit().clear().apply();throw e;}
         catch(JobUnavailable|SecurityException e){p.edit().clear().apply();throw e;}

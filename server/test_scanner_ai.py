@@ -23,15 +23,23 @@ class ScannerTests(unittest.TestCase):
         stream='\n'.join(json.dumps(x) for x in [{'type':'thread.started','thread_id':tid},{'type':'item.completed','item':{'tool':'image_generation'}},{'type':'turn.completed'}])
         self.assertEqual(a.events(stream),(tid,True,True))
         self.assertEqual(a.events('garbage'),(None,False,False))
+    def test_title(self):
+        def event(title):
+            return json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps({'image':'not trusted','title':title})}})
+        self.assertEqual(a.title_from_events(event('Utility Bill')), 'Utility Bill')
+        self.assertEqual(a.title_from_events(event('../../private')), '')
+        self.assertEqual(a.title_from_events('not json'), '')
+        self.assertEqual(a.title_from_events(event('a'*81)), '')
+        self.assertEqual(a.title_from_events(event('交通文件')), '交通文件')
     def test_job(self):
-        old=a.render;a.render=lambda raw,jid:b'fake-result'
+        old=a.render;a.render=lambda raw,jid:(b'fake-result','Utility Bill')
         try:
             jid=a.start('owner',b'sample');self.assertIsNotNone(jid)
             for _ in range(100):
                 if a.JOBS[jid]['status']!='processing':break
                 time.sleep(.01)
             self.assertEqual(a.JOBS[jid]['status'],'ready')
-            self.assertEqual(a.JOBS[jid]['result'],b'fake-result')
+            self.assertEqual(a.JOBS[jid]['result'],b'fake-result');self.assertEqual(a.JOBS[jid]['title'],'Utility Bill')
             self.assertEqual(a.start('owner',b'sample'),jid)
             self.assertEqual(len(a.RATE),1)
             self.assertFalse(a.cancel_job('other',jid))
@@ -45,7 +53,7 @@ class ScannerTests(unittest.TestCase):
     def test_cancel_active(self):
         old=a.render;started=threading.Event();release=threading.Event()
         def fake(raw,jid):
-            started.set();release.wait(2);return b'late-result'
+            started.set();release.wait(2);return b'late-result','Private title'
         a.render=fake
         try:
             jid=a.start('owner',b'active');self.assertTrue(started.wait(1))
