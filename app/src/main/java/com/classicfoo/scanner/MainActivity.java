@@ -8,8 +8,7 @@ public class MainActivity extends Activity{
     LinearLayout root;Bitmap source,cropped,filtered;CornerView cropView;ImageView image;int mode=0,screen=0;boolean aiPage=false,showOriginal=false;
     String captureName="",exportName="";File pageEditing=null;boolean busy=false;
     final Handler ui=new Handler(Looper.getMainLooper());
-    static final java.util.concurrent.atomic.AtomicBoolean BATCH_LOCK=new java.util.concurrent.atomic.AtomicBoolean();
-    volatile boolean batchPause=false;boolean batchRunning=false;volatile AiScan.Control activeScan;String batchMessage="";TextView batchStatus;BatchStore.Entry batchReview;
+    boolean batchRunning=false;long lastScanState=-1;boolean scanReceiverRegistered=false;String batchMessage="";TextView batchStatus;BatchStore.Entry batchReview;
     int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     String random(){return UUID.randomUUID().toString().replace("-","");}
     File dir(String name){File f=new File(getFilesDir(),name);f.mkdirs();return f;}
@@ -23,7 +22,31 @@ public class MainActivity extends Activity{
     void w(LinearLayout row,View b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);}
     void reset(){root=col();root.setBackgroundColor(Color.WHITE);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(dp(16),dp(10)+i.getSystemWindowInsetTop(),dp(16),dp(12)+i.getSystemWindowInsetBottom());return i;});setContentView(root);}
     void header(String title,String detail){TextView t=text(title,26,INK);t.setTypeface(null,Typeface.BOLD);root.addView(t);if(!detail.isEmpty()){TextView sub=text(detail,14,MUTED);sub.setPadding(0,dp(5),0,dp(14));root.addView(sub);}}
+    private final BroadcastReceiver scanReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent intent){refreshScanState();}};
+    @Override protected void onStart(){super.onStart();if(!scanReceiverRegistered){IntentFilter f=new IntentFilter(ScanProcessingService.CHANGE);if(Build.VERSION.SDK_INT>=33)registerReceiver(scanReceiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(scanReceiver,f);scanReceiverRegistered=true;}}
+    @Override protected void onResume(){super.onResume();ScanProcessingService.focused(this,true);refreshScanState();
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!getPreferences(MODE_PRIVATE).getBoolean("notifications-asked",false)){
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notifications-asked",true).apply();requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},81);
+        }
+    }
+    @Override protected void onPause(){ScanProcessingService.focused(this,false);super.onPause();}
+    @Override protected void onStop(){if(scanReceiverRegistered){unregisterReceiver(scanReceiver);scanReceiverRegistered=false;}super.onStop();}
+    void refreshScanState(){
+        ScanProcessingService.State st=ScanProcessingService.snapshot();
+        if(st.version==0||st.version==lastScanState)return;
+        lastScanState=st.version;
+        if(st.running){
+            busy=true;batchRunning=st.batch;batchMessage=st.message;
+            if(st.batch){if(screen!=9)showBatch();}else showSingleProgress(st.message);
+        }else{
+            busy=false;batchRunning=false;batchMessage=st.message;
+            if(st.batch){if(screen!=9)showBatch();}
+            else if(singleDraft().isFile()){if(st.ready&&restoreSingleResult())return;if(source==null)source=BitmapFactory.decodeFile(singleDraft().getPath());if(source!=null)showAiStart(st.message);else home();}
+            else home();
+        }
+    }
     @Override public void onCreate(Bundle b){super.onCreate(b);if(b!=null){captureName=b.getString("capture","");exportName=b.getString("export","");}
+        ScanProcessingService.State running=ScanProcessingService.snapshot();if(running.running){refreshScanState();return;}lastScanState=running.version;
         if(batch().active()){batch().finishIfDone();if(batch().active()){showBatch();if(getPreferences(MODE_PRIVATE).getBoolean("resume-batch",false)&&AiScan.paired(this))startBatch();if(b==null&&(Intent.ACTION_SEND.equals(getIntent().getAction())||Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())))toast("Finish the current batch before importing more photos");return;}}
         if(singleDraft().isFile()&&(b!=null||(!Intent.ACTION_SEND.equals(getIntent().getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(getIntent().getAction())))){source=BitmapFactory.decodeFile(singleDraft().getPath());if(source!=null){if(restoreSingleResult())return;showAiStart("Resume your last scan.");if(getPreferences(MODE_PRIVATE).getBoolean("resume-single",false)&&AiScan.paired(this))runAi();return;}}
         home();if(b==null&&Intent.ACTION_SEND.equals(getIntent().getAction())){Uri u=getIntent().getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null)load(u,false);}
@@ -175,12 +198,14 @@ public class MainActivity extends Activity{
         for(BatchStore.Entry e:store.entries()){
             LinearLayout r=row();r.setPadding(0,dp(7),0,dp(7));
             ImageView preview=new ImageView(this);preview.setImageBitmap(thumb(e.ready()?e.clean():e.original()));preview.setScaleType(ImageView.ScaleType.FIT_CENTER);r.addView(preview,new LinearLayout.LayoutParams(dp(56),dp(74)));
-            LinearLayout details=col();details.setPadding(dp(12),0,0,0);details.addView(text("Page "+store.number(e),16,INK));details.addView(text(store.done(e)?"Reviewed":e.ready()?"Ready to review":"Waiting",13,MUTED));r.addView(details,new LinearLayout.LayoutParams(0,-2,1));list.addView(r);
+            LinearLayout details=col();details.setPadding(dp(12),0,0,0);details.addView(text("Page "+store.number(e),16,INK));details.addView(text(store.done(e)?"Reviewed":e.ready()?"Ready · tap to preview":"Waiting",13,MUTED));r.addView(details,new LinearLayout.LayoutParams(0,-2,1));
+            if(e.ready()&&!store.done(e)){r.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x18000000),null,bg(Color.WHITE,0,8)));r.setOnClickListener(v->showReadyPreview(e));r.setContentDescription("Preview page "+store.number(e));}
+            list.addView(r);
         }
         if(batchRunning){
-            Button pause=button(batchPause?"Pausing after this page…":"Pause after this page",false,()->{});
-            pause.setOnClickListener(v->{batchPause=true;getPreferences(MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();pause.setText("Pausing after this page…");pause.setEnabled(false);});pause.setEnabled(!batchPause);root.addView(pause,new LinearLayout.LayoutParams(-1,dp(48)));
-            Button cancel=button("Cancel current scan",false,()->{});cancel.setOnClickListener(v->{batchPause=true;getPreferences(MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();if(activeScan!=null)activeScan.cancel();cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));return;
+            Button pause=button(ScanProcessingService.isPausing()?"Pausing after this page…":"Pause after this page",false,()->{});
+            pause.setOnClickListener(v->{ScanProcessingService.pause(this);pause.setText("Pausing after this page…");pause.setEnabled(false);});pause.setEnabled(!ScanProcessingService.isPausing());root.addView(pause,new LinearLayout.LayoutParams(-1,dp(48)));
+            Button cancel=button("Cancel current scan",false,()->{});cancel.setOnClickListener(v->{ScanProcessingService.cancel(this);cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));return;
         }
         if(store.pending()>0){
             Button run=button(AiScan.paired(this)?"Continue cleanup":"Connect AI",true,()->{if(AiScan.paired(this))startBatch();else pair(false);});root.addView(run,new LinearLayout.LayoutParams(-1,dp(48)));
@@ -190,41 +215,30 @@ public class MainActivity extends Activity{
         }
         LinearLayout bottom=row();w(bottom,button("Back",false,()->home()));w(bottom,button("Discard batch",false,()->new AlertDialog.Builder(this).setTitle("Discard unfinished batch?").setMessage("Reviewed pages and original photos remain unchanged.").setNegativeButton("Cancel",null).setPositiveButton("Discard",(d,k)->{BatchStore.remove(store.root);home();}).show()));root.addView(bottom);
     }
-    void batchUpdate(String message){ui.post(()->{if(!isDestroyed()&&!isFinishing()&&screen==6){batchMessage=message;showBatch();}});}
     void startBatch(){
-        if(batchRunning||busy)return;
-        BatchStore store=batch();if(!store.active())return;if(!AiScan.paired(this)){pair(false);return;}
-        if(!BATCH_LOCK.compareAndSet(false,true)){toast("Batch already processing");return;}
-        getPreferences(MODE_PRIVATE).edit().putBoolean("resume-batch",true).commit();batchRunning=true;batchPause=false;busy=true;batchMessage="Starting AI cleanup…";showBatch();
-        new Thread(()->{
-            String status="All available scans are ready to review.";
-            try{
-                while(!batchPause&&!isDestroyed()){
-                    BatchStore.Entry entry=store.next();if(entry==null)break;
-                    String id=entry.id();AiScan.Control control=new AiScan.Control();activeScan=control;
-                    batchUpdate("Cleaning page "+store.number(entry)+" of "+store.entries().length+"…");
-                    // Persist the job ID so reopening does not resubmit a known request.
-                    if(id.isEmpty()){
-                        if(entry.attempted().exists()){status="A previous request was interrupted. Review this page and tap Retry to send it again.";break;}
-                        AiScan.checkCancel(this,control,"");BatchStore.attempted(entry);
-                        id=AiScan.start(this,java.nio.file.Files.readAllBytes(entry.original().toPath()));
-                        BatchStore.noteJob(entry,id);
-                    }
-                    Bitmap cleaned;try{cleaned=AiScan.await(this,id,control);}catch(AiScan.Cancelled e){if(e.confirmed)BatchStore.retry(entry);throw e;}
-                    try{writeBitmap(cleaned,entry.clean());}finally{cleaned.recycle();}
-                    AiScan.ack(this,id);
-                }
-                if(batchPause)status="Paused. Completed pages are saved for review.";
-            }catch(AiScan.Cancelled e){status=e.confirmed?"Current scan cancelled. Your batch is kept.":"Stopped waiting. The server may finish the current scan.";}
-            catch(SecurityException e){Credentials.clear(this);status="Reconnect AI to continue. Your photos are safe.";}
-            catch(AiScan.JobUnavailable e){status="One cleanup failed or expired. Review that page and retry, or use the original.";}
-            catch(Exception e){status="Cleanup paused. Check internet or the AI service, then continue. If a request was interrupted, review that page to retry.";}
-            activeScan=null;BATCH_LOCK.set(false);if(!isDestroyed())getPreferences(MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();
-            final String message=status;
-            ui.post(()->{busy=false;batchRunning=false;if(!isDestroyed()&&!isFinishing()){batchMessage=message;showBatch();}});
-        },"scanner-batch").start();
+        if(busy||ScanProcessingService.snapshot().running)return;
+        if(!batch().active())return;if(!AiScan.paired(this)){pair(false);return;}
+        ScanProcessingService.start(this,true);refreshScanState();
     }
     Bitmap batchPreview(File f){BitmapFactory.Options b=new BitmapFactory.Options();b.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),b);int sample=1;while(Math.max(b.outWidth,b.outHeight)/sample>2000)sample*=2;b.inJustDecodeBounds=false;b.inSampleSize=sample;return BitmapFactory.decodeFile(f.getPath(),b);}
+    void showReadyPreview(BatchStore.Entry entry){
+        if(!entry.ready())return;screen=9;reset();
+        header("Page "+batch().number(entry),"AI scan · compare with original");
+        ImageView preview=new ImageView(this);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setBackgroundColor(0xffeeeeee);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout toggles=row();Button ai=button("AI scan",true,()->{}),original=button("Original",false,()->{});
+        w(toggles,ai);w(toggles,original);root.addView(toggles);
+        final java.util.concurrent.atomic.AtomicInteger sequence=new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Consumer<Boolean> show=(useOriginal)->{
+            int request=sequence.incrementAndGet();File selected=useOriginal?entry.original():entry.clean();
+            ai.setText(useOriginal?"AI scan":"AI scan ✓");original.setText(useOriginal?"Original ✓":"Original");
+            new Thread(()->{Bitmap bitmap=batchPreview(selected);ui.post(()->{
+                if(screen==9&&sequence.get()==request&&!isDestroyed()&&preview.isAttachedToWindow())preview.setImageBitmap(bitmap);
+                else if(bitmap!=null)bitmap.recycle();
+            });},"scanner-preview").start();
+        };
+        ai.setOnClickListener(v->show.accept(false));original.setOnClickListener(v->show.accept(true));
+        Button back=button("Back to batch",true,()->{});back.setOnClickListener(v->showBatch());root.addView(back,new LinearLayout.LayoutParams(-1,dp(48)));show.accept(false);
+    }
     void reviewNextBatch(){
         BatchStore store=batch();store.finishIfDone();BatchStore.Entry entry=store.review();
         if(entry==null){store.finishIfDone();home();return;}
@@ -253,22 +267,15 @@ public class MainActivity extends Activity{
         Button local=button("Use offline crop instead",false,()->work("Finding edges…",()->{float[] c=ScanImage.detect(source);return ()->{aiPage=false;showCrop(c);};}));root.addView(local,new LinearLayout.LayoutParams(-1,dp(48)));
     }
     void runAi(){
-        if(busy)return;if(restoreSingleResult())return;getPreferences(MODE_PRIVATE).edit().putBoolean("resume-single",true).commit();Bitmap original=source;screen=8;busy=true;reset();
-        header("Cleaning document","AI is cropping and cleaning your scan. You can leave the app open, or return later.");
-        ImageView preview=new ImageView(this);preview.setImageBitmap(original);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
+        if(busy||ScanProcessingService.snapshot().running)return;if(restoreSingleResult())return;
+        ScanProcessingService.start(this,false);refreshScanState();
+    }
+    void showSingleProgress(String message){
+        screen=8;reset();header("Cleaning document",message+" You can switch apps while this runs.");
+        if(source==null&&singleDraft().isFile())source=BitmapFactory.decodeFile(singleDraft().getPath());
+        ImageView preview=new ImageView(this);preview.setImageBitmap(source);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(preview,new LinearLayout.LayoutParams(-1,0,1));
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);root.addView(progress,new LinearLayout.LayoutParams(-1,dp(6)));
-        AiScan.Control control=new AiScan.Control();activeScan=control;
-        Button cancel=button("Cancel",false,()->{});cancel.setOnClickListener(v->{getPreferences(MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();control.cancel();cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));
-        new Thread(()->{
-            Runnable outcome;
-            try{Bitmap cleaned=singleDraft().isFile()?AiScan.clean(this,singleDraft(),control):AiScan.clean(this,original,control);outcome=()->{filtered=cleaned;cropped=null;aiPage=true;showOriginal=false;showAiReview();};}
-            catch(AiScan.Cancelled e){outcome=()->showAiStart(e.confirmed?"Scan cancelled. Your original is safe.":"Stopped waiting. The server may finish the scan.");}
-            catch(SecurityException e){outcome=()->{Credentials.clear(this);showAiStart("Reconnect AI scanner to continue.");};}
-            catch(AiScan.Busy e){outcome=()->showAiStart("AI is finishing another scan. Try again shortly.");}
-            catch(AiScan.JobUnavailable e){outcome=()->showAiStart("The previous AI scan failed or expired. Tap Clean scan to retry.");}
-            catch(Exception e){outcome=()->showAiStart("AI cleanup interrupted. Tap Clean scan to resume.");}
-            final Runnable result=outcome;ui.post(()->{busy=false;activeScan=null;if(!isFinishing()&&!isDestroyed()){getPreferences(MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();result.run();}});
-        },"scanner-single").start();
+        Button cancel=button("Cancel",false,()->{});cancel.setOnClickListener(v->{ScanProcessingService.cancel(this);cancel.setText("Cancelling…");cancel.setEnabled(false);});root.addView(cancel,new LinearLayout.LayoutParams(-1,dp(48)));
     }
     void showAiReview(){
         screen=5;reset();header("Review scan","AI-generated copy. Check text, numbers and signatures against the original.");
@@ -311,5 +318,8 @@ public class MainActivity extends Activity{
         return ()->{exportName=name;String mime=pdf?"application/pdf":"image/jpeg";if(share){Uri uri=ScanProvider.uri(name);Intent i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri("Document",uri));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(Intent.createChooser(i,"Share document"));}else{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"Scan "+new SimpleDateFormat("yyyy-MM-dd HHmmss",Locale.US).format(new Date())+(pdf?".pdf":".jpg"));startActivityForResult(i,EXPORT);}};
     });}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
-    @Override public void onBackPressed(){if(busy){if(batchRunning){batchPause=true;getPreferences(MODE_PRIVATE).edit().putBoolean("resume-batch",false).apply();toast("Pausing after the current page");}else if(screen==8&&activeScan!=null){getPreferences(MODE_PRIVATE).edit().putBoolean("resume-single",false).apply();activeScan.cancel();toast("Cancelling scan…");}return;}if(screen==7){showBatch();}else if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen!=0)home();else super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(screen==9){showBatch();return;}if(busy){if(ScanProcessingService.snapshot().running){moveTaskToBack(true);}return;}
+        if(screen==7){showBatch();}else if(screen==5){showAiStart("Review cancelled. Original retained.");}else if(screen==2){filtered=null;cropped=null;showCrop(cropView==null?ScanImage.detect(source):cropView.getCorners());}else if(screen!=0)home();else super.onBackPressed();
+    }
 }
